@@ -5,14 +5,17 @@ from shutil import move
 
 import pandas as pd
 
-PRIORITY_COLUMNS = (
+FIXED_REPORT_COLUMNS = (
     "TITLE",
     "ARTIST",
     "ALBUM",
+    "DATE",
     "flag",
     "trans_title",
+    "base_title",
     "title_group",
 )
+INTERNAL_REPORT_COLUMNS = ("path", "is_live", "is_remaster")
 DEFAULT_OUTPUT_DIR = Path("output")
 
 
@@ -52,10 +55,11 @@ def read_playlist(path: Path) -> list[str]:
 
 def report_columns(df: pd.DataFrame) -> list[str]:
     """レポート出力用の列順を返す。"""
-    return [
-        *PRIORITY_COLUMNS,
-        *(column for column in df.columns if column not in PRIORITY_COLUMNS),
-    ]
+    excluded = set(FIXED_REPORT_COLUMNS) | set(INTERNAL_REPORT_COLUMNS) | {"date_key"}
+    other_columns = sorted(
+        str(column) for column in df.columns if column not in excluded
+    )
+    return [*FIXED_REPORT_COLUMNS, *other_columns, *INTERNAL_REPORT_COLUMNS]
 
 
 def write_report(
@@ -64,8 +68,8 @@ def write_report(
     """判定結果の TSV を出力する。"""
     output_dir.mkdir(parents=True, exist_ok=True)
     report_path = output_dir / f"{playlist_path.stem}.tsv"
-    ordered = df[report_columns(df)].sort_values(["title_group", "flag"])
-    ordered.to_csv(report_path, sep="\t")
+    ordered = df[report_columns(df)].sort_values(["title_group", "flag"], kind="stable")
+    ordered.to_csv(report_path, sep="\t", index=False)
     return report_path
 
 

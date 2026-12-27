@@ -24,10 +24,16 @@ def _dataframe() -> pd.DataFrame:
             "TITLE": ["Drop", "Keep"],
             "ARTIST": ["Artist", "Artist"],
             "ALBUM": ["Album", "Album"],
+            "DATE": ["2020", "2020"],
             "flag": [True, False],
             "trans_title": ["drop", "keep"],
+            "base_title": ["drop", "keep"],
             "title_group": [2, 1],
-            "DATE": ["2020", "2020"],
+            "date_key": ["2020-01-01", "2020-01-01"],
+            "is_live": [0, 0],
+            "is_remaster": [0, 0],
+            "TRACKNUMBER": ["2", "1"],
+            "GENRE": ["Pop", "Rock"],
         }
     )
 
@@ -99,17 +105,21 @@ def test_read_playlist_returns_empty_list_for_empty_file(tmp_path: Path) -> None
     assert read_playlist(playlist) == []
 
 
-def test_report_columns_puts_priority_columns_first() -> None:
-    df = pd.DataFrame({"path": [], "TITLE": [], "flag": []})
-
-    assert report_columns(df) == [
+def test_report_columns_returns_stable_schema() -> None:
+    assert report_columns(_dataframe()) == [
         "TITLE",
         "ARTIST",
         "ALBUM",
+        "DATE",
         "flag",
         "trans_title",
+        "base_title",
         "title_group",
+        "GENRE",
+        "TRACKNUMBER",
         "path",
+        "is_live",
+        "is_remaster",
     ]
 
 
@@ -119,16 +129,14 @@ def test_write_report_creates_sorted_tsv(tmp_path: Path) -> None:
     report = write_report(_dataframe(), playlist, output_dir=tmp_path / "out")
 
     assert report == tmp_path / "out" / "list.tsv"
-    written = pd.read_csv(report, sep="\t", index_col=0)
+    written = pd.read_csv(report, sep="\t")
+    assert written.columns.tolist() == report_columns(_dataframe())
     assert written["path"].tolist() == ["keep.mp3", "drop.mp3"]
-    assert written.columns[:6].tolist() == [
-        "TITLE",
-        "ARTIST",
-        "ALBUM",
-        "flag",
-        "trans_title",
-        "title_group",
-    ]
+    assert written["flag"].tolist() == [False, True]
+    assert report.read_text(encoding="utf-8").splitlines()[0] == (
+        "TITLE\tARTIST\tALBUM\tDATE\tflag\ttrans_title\tbase_title\ttitle_group"
+        "\tGENRE\tTRACKNUMBER\tpath\tis_live\tis_remaster"
+    )
 
 
 def test_archive_playlist_moves_file_to_old_name(tmp_path: Path) -> None:
