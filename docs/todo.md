@@ -15,8 +15,8 @@
 
 - [x] 作業方針書を作成する
 - [x] リポジトリ全体の TODO 一覧を作成する
-- [ ] 共通関数を切り出す（`path_for_playlist()`・M3U8 入出力）
-- [ ] 共通関数のテストを追加・更新する（`test_metadata.py` の別ドライブのテストを移す）
+- [x] 共通関数を切り出す（`path_for_playlist()`・M3U8 入出力）
+- [x] 共通関数のテストを追加・更新する（`test_metadata.py` の別ドライブのテストを移す）
 - [ ] `playlist-mover` のコア処理（`mover.py`）を実装する
 - [ ] `playlist-mover` の CLI（`mover_cli.py`）を追加し、`pyproject.toml` に登録する
 - [ ] 移動処理と CLI のテストを追加する

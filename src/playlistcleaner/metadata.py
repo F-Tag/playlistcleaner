@@ -1,24 +1,11 @@
 from collections.abc import Sequence
-from os.path import relpath
 from pathlib import Path
 
 import taglib
 from tqdm import tqdm
 
 from playlistcleaner.models import Track
-
-
-def _path_for_playlist(source: Path, playlist_path: Path) -> str:
-    """プレイリストに記録するパスを返す。
-
-    相対パスを計算できる場合は相対パス、計算できない場合は絶対パスを返す。
-    """
-    try:
-        return relpath(source, playlist_path.parent)
-    except ValueError:
-        # Windows ではドライブが異なると relpath が ValueError を送出する。
-        # Unix では異なるマウント間でも相対パスを計算できるため、通常はここに来ない。
-        return str(source)
+from playlistcleaner.playlist import path_for_playlist
 
 
 def read_track(path: str | Path, playlist_path: Path) -> Track:
@@ -30,7 +17,7 @@ def read_track(path: str | Path, playlist_path: Path) -> Track:
     with taglib.File(source, save_on_exit=False) as song:
         tags = {key: values[0] for key, values in song.tags.items() if values}
 
-    return Track(path=_path_for_playlist(source, playlist_path), tags=tags)
+    return Track(path=path_for_playlist(source, playlist_path), tags=tags)
 
 
 def read_tracks(
