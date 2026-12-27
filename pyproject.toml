@@ -16,6 +16,7 @@ dependencies = [
 
 [project.scripts]
 playlistcleaner = "playlistcleaner.cli:main"
+playlist-mover = "playlistcleaner.mover_cli:main"
 
 [dependency-groups]
 dev = [

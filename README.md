@@ -32,6 +32,21 @@ uv run python -m playlistcleaner path/to/playlist.m3u8
 - 重複と判定されなかった曲だけを含む新しいプレイリストを生成します。
 - 相対パスを計算できない場合（Windows でプレイリストと音楽が異なるドライブにある場合など）は、絶対パスで記録します。
 
+## M3U8 プレイリストの移動
+
+フォルダ直下の M3U8 プレイリストを別のフォルダへ移動し、記載されたパスを新しい位置に合わせて書き換えます。
+
+```sh
+uv run playlist-mover path/to/source path/to/destination
+```
+
+- `source` 直下の `.m3u8` ファイルだけを移動します（サブフォルダは探索しません）。
+- コメント行・空行・行順・改行コードは保持し、相対パス行だけを書き換えます。http(s) URL と絶対パスは既定ではそのまま残します。
+- `--convert-absolute` を付けると、絶対パス行も移動先からの相対パスに変換します。
+- 移動先に同名ファイルがある場合は、`<名前>-2.m3u8`、`<名前>-3.m3u8` … と連番を付けます。
+- 移動先フォルダがなければ作成します。移動元と移動先が同じフォルダの場合はエラーで終了します。
+- 相対パスの参照先が見つからない場合は警告を出し、パスは計算して書き換えて移動します。
+
 ## プロジェクト構成
 
 ```text
@@ -45,6 +60,8 @@ uv run python -m playlistcleaner path/to/playlist.m3u8
 │       ├── cli.py            # CLI エントリポイント
 │       ├── metadata.py       # 音声ファイルのタグ読み取り
 │       ├── models.py         # データモデル
+│       ├── mover.py          # M3U8 プレイリストの移動とパス書き換え
+│       ├── mover_cli.py      # playlist-mover の CLI エントリポイント
 │       ├── normalization.py  # 表記ゆれの正規化
 │       ├── playlist.py       # M3U8 入出力・レポート出力
 │       └── processing.py     # 重複判定パイプライン

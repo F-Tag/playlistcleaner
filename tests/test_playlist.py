@@ -3,12 +3,16 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+from playlistcleaner import playlist as playlist_module
 from playlistcleaner.playlist import (
     archive_playlist,
+    path_for_playlist,
     read_playlist,
+    read_playlist_lines,
     report_columns,
     save_results,
     write_playlist,
+    write_playlist_lines,
     write_report,
 )
 
@@ -28,6 +32,56 @@ def _dataframe() -> pd.DataFrame:
     )
 
 
+def test_path_for_playlist_returns_relative_path(tmp_path: Path) -> None:
+    source = tmp_path / "music" / "song.mp3"
+    playlist = tmp_path / "lists" / "list.m3u8"
+
+    assert path_for_playlist(source, playlist) == str(Path("..") / "music" / "song.mp3")
+
+
+def test_path_for_playlist_falls_back_to_absolute_path_on_different_drives(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    source = tmp_path / "song.mp3"
+    playlist = tmp_path / "list.m3u8"
+    seen: dict[str, object] = {}
+
+    def fake_relpath(path: str | Path, start: str | Path = ".") -> str:
+        seen["path"] = path
+        seen["start"] = start
+        raise ValueError
+
+    monkeypatch.setattr(playlist_module, "relpath", fake_relpath)
+
+    assert path_for_playlist(source, playlist) == str(source)
+    assert seen == {"path": source, "start": playlist.parent}
+
+
+def test_read_playlist_lines_keeps_comments_blank_lines_and_line_endings(
+    tmp_path: Path,
+) -> None:
+    playlist = tmp_path / "list.m3u8"
+    playlist.write_bytes(
+        "\ufeff#EXTM3U\r\nfirst.mp3\r\n\r\n  # comment\nlast.mp3".encode()
+    )
+
+    assert read_playlist_lines(playlist) == [
+        "#EXTM3U\r\n",
+        "first.mp3\r\n",
+        "\r\n",
+        "  # comment\n",
+        "last.mp3",
+    ]
+
+
+def test_write_playlist_lines_writes_lines_as_is(tmp_path: Path) -> None:
+    playlist = tmp_path / "list.m3u8"
+
+    write_playlist_lines(playlist, ["#EXTM3U\r\n", "first.mp3\r\n", "last.mp3"])
+
+    assert playlist.read_bytes() == b"#EXTM3U\r\nfirst.mp3\r\nlast.mp3"
+
+
 def test_read_playlist_skips_comments_blank_lines_and_bom(tmp_path: Path) -> None:
     playlist = tmp_path / "list.m3u8"
     playlist.write_text(
@@ -36,6 +90,13 @@ def test_read_playlist_skips_comments_blank_lines_and_bom(tmp_path: Path) -> Non
     )
 
     assert read_playlist(playlist) == ["first.mp3", "second.mp3"]
+
+
+def test_read_playlist_returns_empty_list_for_empty_file(tmp_path: Path) -> None:
+    playlist = tmp_path / "empty.m3u8"
+    playlist.write_bytes(b"")
+
+    assert read_playlist(playlist) == []
 
 
 def test_report_columns_puts_priority_columns_first() -> None:

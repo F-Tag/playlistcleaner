@@ -9,24 +9,6 @@
 - 作業方針書は実装中の判断のよりどころとして使い、実装が終わったら削除する。
 - 使い方・仕様・設計の要点など後から参照する内容は、実装完了時に `README.md` や参照用のドキュメント（`docs/` 配下）にまとめる。
 
-## 進行中: M3U8 移動スクリプト（playlist-mover）
-
-方針: [docs/work-policy-playlist-mover.md](work-policy-playlist-mover.md)
-
-- [x] 作業方針書を作成する
-- [x] リポジトリ全体の TODO 一覧を作成する
-- [ ] 共通関数を切り出す（`path_for_playlist()`・M3U8 入出力）
-- [ ] 共通関数のテストを追加・更新する（`test_metadata.py` の別ドライブのテストを移す）
-- [ ] `playlist-mover` のコア処理（`mover.py`）を実装する
-- [ ] `playlist-mover` の CLI（`mover_cli.py`）を追加し、`pyproject.toml` に登録する
-- [ ] 移動処理と CLI のテストを追加する
-- [ ] `README.md` を更新する
-- [ ] 全チェック（pre-commit・pytest・mypy・ruff・bandit）を通す
-- [ ] 実装完了後に方針書の内容を参照用のドキュメントへ移し、方針書を削除する
-- [ ] 実装完了後に変更をコミットして push する
-
-完了したら、次の「docs/logic-decisions.md の実装」に進む。
-
 ## 未着手: docs/logic-decisions.md の実装
 
 実装後に対応する `docs/logic.md` とテストも更新する。
@@ -61,5 +43,6 @@
 
 ## 完了
 
+- [x] M3U8 移動スクリプト（playlist-mover）の実装（共通関数の切り出し、移動処理、CLI、テスト、README 更新、方針書の削除）
 - [x] 重複判定ロジックの仕様決定（`docs/logic-decisions.md`、A-2〜C-6）
 - [x] `docs/logic-decisions.md` を決定事項中心に再構成し推敲する
