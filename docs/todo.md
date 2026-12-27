@@ -4,6 +4,11 @@
 
 作業の区切りごとに状態を更新し、コミットと push を行う。
 
+## 運用ルール
+
+- 作業方針書は実装中の判断のよりどころとして使い、実装が終わったら削除する。
+- 使い方・仕様・設計の要点など後から参照する内容は、実装完了時に `README.md` や参照用のドキュメント（`docs/` 配下）にまとめる。
+
 ## 進行中: M3U8 移動スクリプト（playlist-mover）
 
 方針: [docs/work-policy-playlist-mover.md](work-policy-playlist-mover.md)
@@ -17,6 +22,7 @@
 - [ ] 移動処理と CLI のテストを追加する
 - [ ] `README.md` を更新する
 - [ ] 全チェック（pre-commit・pytest・mypy・ruff・bandit）を通す
+- [ ] 実装完了後に方針書の内容を参照用のドキュメントへ移し、方針書を削除する
 - [ ] 実装完了後に変更をコミットして push する
 
 完了したら、次の「docs/logic-decisions.md の実装」に進む。

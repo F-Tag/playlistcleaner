@@ -1,5 +1,7 @@
 # M3U8 移動スクリプト 作業方針（playlist-mover）
 
+実装完了後に削除する。後から参照する内容は、実装完了時に `README.md` や参照用のドキュメントへ移す。
+
 ## 目的
 
 `docs/logic-decisions.md` の実装に入る前に、フォルダ直下の M3U8 プレイリストを別のフォルダへ移動し、プレイリストに記載された相対パスを新しい位置に合わせて書き換える CLI を追加する。使い回せるパス計算と M3U8 の入出力は共通関数として切り出す。
@@ -73,3 +75,4 @@
 - `docs/todo.md` を更新しながら、共通関数、新スクリプト、テスト、ドキュメントの順に進める。
 - 作業の区切りごとに `docs/todo.md` を更新し、コミットと push を行う。
 - 各段階で `uv run pre-commit run --all-files`、`uv run pytest --cov --cov-report=term-missing`、`uv run mypy`、`uv run ruff check .` を実行する。
+- 実装が終わったら、この方針書は削除する。使い方や仕様など後から参照する内容は、参照用のドキュメント（`README.md` や `docs/` 配下）にまとめ直す。
