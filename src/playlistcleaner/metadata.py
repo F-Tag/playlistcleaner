@@ -8,6 +8,21 @@ from playlistcleaner.models import Track
 from playlistcleaner.playlist import path_for_playlist
 
 
+def _uppercase_tags(tags: dict[str, list[str]]) -> dict[str, str]:
+    """タグキーを大文字に統一し、同じキーでは最初の空でない値を使う。"""
+    normalized: dict[str, str] = {}
+    for key, values in tags.items():
+        if not values:
+            continue
+        value = values[0]
+        if value == "":
+            continue
+        normalized_key = key.upper()
+        if normalized_key not in normalized:
+            normalized[normalized_key] = value
+    return normalized
+
+
 def read_track(path: str | Path, playlist_path: Path) -> Track:
     """音声ファイルからタグを読み取り、プレイリストに記録するパスを付与する。"""
     source = Path(path)
@@ -15,7 +30,7 @@ def read_track(path: str | Path, playlist_path: Path) -> Track:
         source = (playlist_path.parent / source).resolve(strict=True)
 
     with taglib.File(source, save_on_exit=False) as song:
-        tags = {key: values[0] for key, values in song.tags.items() if values}
+        tags = _uppercase_tags(song.tags)
 
     return Track(path=path_for_playlist(source, playlist_path), tags=tags)
 

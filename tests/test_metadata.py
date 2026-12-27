@@ -31,7 +31,16 @@ def test_read_track_reads_first_value_and_relative_path(
     def fake_file(path: Path, save_on_exit: bool) -> FakeSong:
         seen["path"] = path
         seen["save_on_exit"] = save_on_exit
-        return FakeSong({"TITLE": ["Song"], "ARTIST": ["Artist", "Other"], "EMPTY": []})
+        return FakeSong(
+            {
+                "title": ["Song", "Second"],
+                "TITLE": ["Later"],
+                "ARTIST": ["Artist", "Other"],
+                "EMPTY": [],
+                "empty": [""],
+                "album": ["Album"],
+            }
+        )
 
     monkeypatch.setattr(metadata, "taglib", SimpleNamespace(File=fake_file))
     source = audio if absolute else "song.mp3"
@@ -39,10 +48,27 @@ def test_read_track_reads_first_value_and_relative_path(
     track = metadata.read_track(source, playlist)
 
     assert track.path == "song.mp3"
-    assert track.tags == {"TITLE": "Song", "ARTIST": "Artist"}
+    assert track.tags == {"TITLE": "Song", "ARTIST": "Artist", "ALBUM": "Album"}
     assert seen["save_on_exit"] is False
     assert isinstance(seen["path"], Path)
     assert seen["path"] == audio.resolve()
+
+
+def test_read_track_uses_first_non_empty_value_for_conflicting_keys(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    playlist = tmp_path / "playlist.m3u8"
+    audio = tmp_path / "song.mp3"
+    audio.write_bytes(b"dummy")
+
+    def fake_file(*_args: object, **_kwargs: object) -> FakeSong:
+        return FakeSong({"TITLE": [""], "title": ["Song"], "Title": ["Other"]})
+
+    monkeypatch.setattr(metadata, "taglib", SimpleNamespace(File=fake_file))
+
+    track = metadata.read_track(audio, playlist)
+
+    assert track.tags == {"TITLE": "Song"}
 
 
 def test_read_tracks_reads_each_path(
