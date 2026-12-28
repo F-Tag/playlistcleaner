@@ -130,11 +130,17 @@ def save_results(
     df: pd.DataFrame,
     playlist_path: Path,
     output_dir: Path = DEFAULT_OUTPUT_DIR,
+    *,
+    dry_run: bool = False,
 ) -> Path:
     """レポート出力、元プレイリストの退避、新プレイリストの書き込みを行う。
 
+    `dry_run=True` のときはレポート出力だけを行う。
     レポートと新しいプレイリストは一時ファイルに書き出してから正式な場所へ移す。
     """
+    if dry_run:
+        return write_report(df, playlist_path, output_dir=output_dir)
+
     output_dir.mkdir(parents=True, exist_ok=True)
     report_path = output_dir / f"{playlist_path.stem}.tsv"
     report_temp = _temporary_path(output_dir, report_path.name)

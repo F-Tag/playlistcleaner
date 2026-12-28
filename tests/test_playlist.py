@@ -237,6 +237,22 @@ def test_save_results_uses_default_output_directory(
     assert (tmp_path / "OLD_list_20261227-153000.m3u8").exists()
 
 
+def test_save_results_dry_run_writes_only_report(tmp_path: Path) -> None:
+    playlist = tmp_path / "list.m3u8"
+    playlist.write_text("drop.mp3\nkeep.mp3\n", encoding="utf-8")
+    output_dir = tmp_path / "out"
+
+    report = save_results(_dataframe(), playlist, output_dir=output_dir, dry_run=True)
+
+    assert report == output_dir / "list.tsv"
+    written = pd.read_csv(report, sep="\t")
+    assert written["path"].tolist() == ["keep.mp3", "drop.mp3"]
+    assert written.columns.tolist() == report_columns(_dataframe())
+    assert playlist.read_text(encoding="utf-8") == "drop.mp3\nkeep.mp3\n"
+    assert list(tmp_path.glob("OLD_*")) == []
+    assert [path for path in tmp_path.rglob("*") if path.suffix == ".tmp"] == []
+
+
 def test_save_results_keeps_original_when_writing_new_playlist_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
