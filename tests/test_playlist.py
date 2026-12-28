@@ -1,3 +1,5 @@
+import os
+from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
@@ -105,6 +107,14 @@ def test_read_playlist_returns_empty_list_for_empty_file(tmp_path: Path) -> None
     assert read_playlist(playlist) == []
 
 
+def test_read_playlist_falls_back_to_cp932(tmp_path: Path) -> None:
+    playlist = tmp_path / "list.m3u8"
+    playlist.write_bytes("#EXTM3U\r\n曲名.mp3\r\n".encode("cp932"))
+
+    assert read_playlist(playlist) == ["曲名.mp3"]
+    assert read_playlist_lines(playlist) == ["#EXTM3U\r\n", "曲名.mp3\r\n"]
+
+
 def test_report_columns_returns_stable_schema() -> None:
     assert report_columns(_dataframe()) == [
         "TITLE",
@@ -139,18 +149,46 @@ def test_write_report_creates_sorted_tsv(tmp_path: Path) -> None:
     )
 
 
-def test_archive_playlist_moves_file_to_old_name(tmp_path: Path) -> None:
+@pytest.fixture(autouse=True)
+def _fixed_now(monkeypatch: pytest.MonkeyPatch) -> None:
+    timestamp = datetime(2026, 12, 27, 15, 30, 0)
+
+    def fake_now() -> datetime:
+        return timestamp
+
+    monkeypatch.setattr(playlist_module, "_now", fake_now)
+
+
+def test_archive_playlist_moves_file_to_timestamped_old_name(tmp_path: Path) -> None:
     playlist = tmp_path / "list.m3u8"
     playlist.write_text("content", encoding="utf-8")
 
     archived = archive_playlist(playlist)
 
-    assert archived == tmp_path / "OLD_list.m3u8"
+    assert archived == tmp_path / "OLD_list_20261227-153000.m3u8"
     assert not playlist.exists()
     assert archived.read_text(encoding="utf-8") == "content"
 
 
-def test_write_playlist_writes_unflagged_paths_in_original_order(
+def test_archive_playlist_adds_number_when_timestamped_name_exists(
+    tmp_path: Path,
+) -> None:
+    playlist = tmp_path / "list.m3u8"
+    playlist.write_text("content", encoding="utf-8")
+    existing = tmp_path / "OLD_list_20261227-153000.m3u8"
+    existing.write_text("first", encoding="utf-8")
+    second = tmp_path / "OLD_list_20261227-153000-2.m3u8"
+    second.write_text("second", encoding="utf-8")
+
+    archived = archive_playlist(playlist)
+
+    assert archived == tmp_path / "OLD_list_20261227-153000-3.m3u8"
+    assert archived.read_text(encoding="utf-8") == "content"
+    assert existing.read_text(encoding="utf-8") == "first"
+    assert second.read_text(encoding="utf-8") == "second"
+
+
+def test_write_playlist_writes_unflagged_paths_in_original_order_with_bom(
     tmp_path: Path,
 ) -> None:
     playlist = tmp_path / "list.m3u8"
@@ -161,7 +199,8 @@ def test_write_playlist_writes_unflagged_paths_in_original_order(
 
     write_playlist(df, playlist)
 
-    assert playlist.read_text(encoding="utf-8").splitlines() == [
+    assert playlist.read_bytes() == "\ufefflast.mp3\nfirst.mp3\n".encode()
+    assert playlist.read_text(encoding="utf-8-sig").splitlines() == [
         "last.mp3",
         "first.mp3",
     ]
@@ -176,10 +215,12 @@ def test_save_results_writes_report_archives_and_replaces_playlist(
     report = save_results(_dataframe(), playlist, output_dir=tmp_path / "out")
 
     assert report.exists()
-    assert playlist.read_text(encoding="utf-8").splitlines() == ["keep.mp3"]
-    assert (tmp_path / "OLD_list.m3u8").read_text(encoding="utf-8") == (
+    assert playlist.read_bytes() == "\ufeffkeep.mp3\n".encode()
+    assert (tmp_path / "OLD_list_20261227-153000.m3u8").read_text(encoding="utf-8") == (
         "drop.mp3\nkeep.mp3\n"
     )
+    leftovers = [path for path in tmp_path.rglob("*") if path.suffix == ".tmp"]
+    assert leftovers == []
 
 
 def test_save_results_uses_default_output_directory(
@@ -193,3 +234,75 @@ def test_save_results_uses_default_output_directory(
 
     assert report == Path("output") / "list.tsv"
     assert report.exists()
+    assert (tmp_path / "OLD_list_20261227-153000.m3u8").exists()
+
+
+def test_save_results_keeps_original_when_writing_new_playlist_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    playlist = tmp_path / "list.m3u8"
+    playlist.write_text("drop.mp3\nkeep.mp3\n", encoding="utf-8")
+    output_dir = tmp_path / "out"
+
+    def fail_write(*_args: object, **_kwargs: object) -> None:
+        message = "disk full"
+        raise OSError(message)
+
+    monkeypatch.setattr(playlist_module, "write_playlist", fail_write)
+
+    with pytest.raises(OSError, match="disk full"):
+        save_results(_dataframe(), playlist, output_dir=output_dir)
+
+    assert playlist.read_text(encoding="utf-8") == "drop.mp3\nkeep.mp3\n"
+    assert list(tmp_path.glob("OLD_*")) == []
+    assert list(output_dir.iterdir()) == []
+    assert [path for path in tmp_path.rglob("*") if path.suffix == ".tmp"] == []
+
+
+def test_save_results_keeps_original_when_archive_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    playlist = tmp_path / "list.m3u8"
+    playlist.write_text("drop.mp3\nkeep.mp3\n", encoding="utf-8")
+    output_dir = tmp_path / "out"
+
+    def fail_archive(_playlist: Path) -> Path:
+        message = "archive failed"
+        raise OSError(message)
+
+    monkeypatch.setattr(playlist_module, "archive_playlist", fail_archive)
+
+    with pytest.raises(OSError, match="archive failed"):
+        save_results(_dataframe(), playlist, output_dir=output_dir)
+
+    assert playlist.read_text(encoding="utf-8") == "drop.mp3\nkeep.mp3\n"
+    assert list(output_dir.iterdir()) == []
+    assert [path for path in tmp_path.rglob("*") if path.suffix == ".tmp"] == []
+
+
+def test_save_results_keeps_archived_original_when_replacing_playlist_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    playlist = tmp_path / "list.m3u8"
+    playlist.write_text("drop.mp3\nkeep.mp3\n", encoding="utf-8")
+    output_dir = tmp_path / "out"
+    real_replace = os.replace
+
+    def fail_playlist_replace(
+        source: str | os.PathLike[str], target: str | os.PathLike[str]
+    ) -> None:
+        if Path(target) == playlist:
+            message = "replace failed"
+            raise OSError(message)
+        real_replace(source, target)
+
+    monkeypatch.setattr(os, "replace", fail_playlist_replace)
+
+    with pytest.raises(OSError, match="replace failed"):
+        save_results(_dataframe(), playlist, output_dir=output_dir)
+
+    archived = tmp_path / "OLD_list_20261227-153000.m3u8"
+    assert archived.read_text(encoding="utf-8") == "drop.mp3\nkeep.mp3\n"
+    assert not playlist.exists()
+    assert (output_dir / "list.tsv").exists()
+    assert [path for path in tmp_path.rglob("*") if path.suffix == ".tmp"] == []
