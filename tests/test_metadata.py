@@ -71,6 +71,29 @@ def test_read_track_uses_first_non_empty_value_for_conflicting_keys(
     assert track.tags == {"TITLE": "Song"}
 
 
+def test_read_track_uses_first_non_empty_value_within_same_tag(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    playlist = tmp_path / "playlist.m3u8"
+    audio = tmp_path / "song.mp3"
+    audio.write_bytes(b"dummy")
+
+    def fake_file(*_args: object, **_kwargs: object) -> FakeSong:
+        return FakeSong(
+            {
+                "title": ["", "Song", "Other"],
+                "artist": ["", "", "Artist", "Other"],
+                "album": ["", ""],
+            }
+        )
+
+    monkeypatch.setattr(metadata, "taglib", SimpleNamespace(File=fake_file))
+
+    track = metadata.read_track(audio, playlist)
+
+    assert track.tags == {"TITLE": "Song", "ARTIST": "Artist"}
+
+
 def test_read_tracks_reads_each_path(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

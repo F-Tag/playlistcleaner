@@ -13,14 +13,13 @@ def _uppercase_tags(tags: dict[str, list[str]]) -> dict[str, str]:
     """タグキーを大文字に統一し、同じキーでは最初の空でない値を使う。"""
     normalized: dict[str, str] = {}
     for key, values in tags.items():
-        if not values:
-            continue
-        value = values[0]
-        if value == "":
-            continue
         normalized_key = key.upper()
-        if normalized_key not in normalized:
-            normalized[normalized_key] = value
+        if normalized_key in normalized:
+            continue
+        for value in values:
+            if value != "":
+                normalized[normalized_key] = value
+                break
     return normalized
 
 
