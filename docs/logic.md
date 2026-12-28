@@ -185,7 +185,7 @@ flowchart LR
 
 ### 3.2 `simplify_title()`
 
-`TITLE` から比較用の `trans_title` を作ります。
+`normalize_tracks()` は、`normalize_text()` で正規化済みの `TITLE` に `simplify_title()` を適用して `trans_title` を作ります。`normalize_text()` は小文字化し、`.` を含む記号を空白に置き換えます。
 
 ```mermaid
 flowchart LR
@@ -201,8 +201,9 @@ flowchart LR
 
 - パート表記: `part` + 任意の区切り（空白・`.`）+ 数字またはローマ数字、または `#` + 数字
 - 大文字小文字は区別しません。
-- 例: `(part 1)`、`(part.2)`、`[part ii]`、`(#1)`
-- `(Part 2)` のように大文字が残っている場合は、その表記をそのまま残します。
+- 例（正規化済みの文字列）: `(part 1)`、`(part 2)`、`[part ii]`、`(#1)`
+  - 元の表記が `(part.2)` でも、`normalize_text()` で `.` が空白になるため、パイプラインでは `(part 2)` として扱われます。
+- `simplify_title()` を単体で呼ぶ場合は `.` や大文字もそのまま残ります（例: `simplify_title("song (part.2)")` → `song(part.2)`、`simplify_title("song (Part 2)")` → `song(Part2)`）。パイプラインでは `normalize_text()` 後の文字列が渡されるため、大文字は残りません。
 
 例:
 
@@ -210,7 +211,7 @@ flowchart LR
 |---|---|
 | `First Luck -初めての幸運-` | `firstluck` |
 | `First Luck ～初めての幸運～` | `firstluck` |
-| `Paper Doll ~ This Could Be the Night` | `paperdoll` |
+| `Paper Doll ~ This Could Be the Night` | `paperdollthiscouldbethenight` |
 | `Mighty Smile (魔法の微笑)` | `mightysmile` |
 | `Christmas Eve (English Version)` | `christmaseve` |
 | `2000トンの雨 [2003 New Vocal Remix]` | `2000トンの雨` |
@@ -218,14 +219,15 @@ flowchart LR
 | `I Love You Part II` | `iloveyoupartii` |
 | `song (part 1)` | `song(part1)` |
 | `song (part 2)` | `song(part2)` |
-| `song (part.2)` | `song(part.2)` |
+| `song (part.2)` | `song(part2)` |
 | `song [part ii]` | `song[partii]` |
 | `song (#1)` | `song(#1)` |
 | `song (live)` | `song` |
 
 注意点:
 
-- パート表記はバージョン表記ではないため、`trans_title` が異なり、ベースタイトルも別グループになります。
+- パート番号が異なる場合（`song (part 1)` と `song (part 2)`）、バージョン表記ではないため `trans_title` が異なり、ベースタイトルも別グループになります。
+- `normalize_text()` で `.` が空白になるため、`song (part.2)` と `song (part 2)` はどちらも `trans_title` が `song(part2)` になります。同じアーティストの曲では、変換後タイトル重複として片方が除外されます。
 - パート表記以外の括弧や `-...-`・`~...~` の副題は現状どおり除去されます。パート表記の判定に一致しない `(part)` や `(part 1 remix)` も除去されます。
 - 入れ子の括弧、ASCII 以外のハイフン（en dash、em dash など）、`!`・`&` の記号統一は対象外です。
 
@@ -407,6 +409,8 @@ flowchart LR
 | 解釈できない値・`0000` で始まる日付 | `0000-01-01` |
 
 - `2021` と `2021-01-01` は同じ日付として扱い、同じ年では実日付付きのほうが新しくなります。
+- 年・日付として解釈する数字は ASCII の `0`〜`9` のみです。全角数字などは解釈できない値として `0000-01-01` にします。
+- `TITLE` が正規化後に空の行は、`DATE` タグの有無や値によらず `DATE` を `0000-00-00`、`date_key` を `0000-01-01` にします（C-1）。
 - `DATE` で並べるすべての箇所（`mark_duplicate_titles`、`mark_version_duplicates` の先頭1曲の選択、`mark_duplicate_trans_titles`）で `date_key` を使います。
 - レポートの `DATE` 列は元の表記を維持し、`date_key` は出力しません。
 
@@ -487,6 +491,7 @@ flowchart LR
 - パート表記は `simplify_title()` で保護されるため、`song (part 1)` と `song (part 2)` は `trans_title` が異なり、このステージで重複とみなされません。
 - `DATE` の比較には `date_key` を使います。
 - `TITLE` が空の行は判定対象外です。
+- 優先順位が同点の行の並びは、パイプラインでは前段 `mark_duplicate_titles` の `TITLE` 昇順を引き継ぎます（元のプレイリスト順ではありません）。単体で呼び出した場合は入力順です。
 
 ### 5.4 残す・除外するのまとめ
 
@@ -557,6 +562,7 @@ TITLE	ARTIST	ALBUM	DATE	flag	trans_title	base_title	title_group	GENRE	TRACKNUMBE
 - 出力は `path` のみを1行1パスで並べたテキストで、各行は `\n` で終わります。
 - ヘッダーはなく、パスのクォートも行いません（`playlist-mover` と同じ1行1パス扱い）。
 - 出力は常に UTF-8（BOM 付き、`utf-8-sig`）です（C-5）。入力の BOM 有無にはよりません。
+- 残す曲が0曲の場合も、BOM のみのファイルになります。
 - 出力順はレポートの `title_group` 順ではなく、元のプレイリスト順です。
 - `--dry-run` ではこの書き込みを行わず、元のプレイリストを変更しません。
 
@@ -571,6 +577,7 @@ OLD_<名前>_<YYYYMMDD-HHMMSS><拡張子>
 - 例: `test.m3u8` → `OLD_test_20261227-153000.m3u8`
 - 日時はローカル時刻です。
 - 同じ秒に再実行して同名が既に存在する場合は、`OLD_test_20261227-153000-2.m3u8`、`-3` … と連番を付けます。既存ファイルは上書きしません。
+- 単一プロセスでの実行を前提とし、複数プロセスが同時に退避する場合の競合は対象外です。
 
 ### 6.4 保存の順序と一時ファイル
 
@@ -585,6 +592,7 @@ flowchart TD
 ```
 
 - 一時ファイルは最終保存先と同じディレクトリに作り、`Path.replace()`（内部は `os.replace()`）で正式な場所へ移動します。
+- 一時ファイルは通常のファイル作成と同じ権限（プロセスの umask 依存）で作ります。既存のレポートやプレイリストを置き換える場合は、元のファイルの権限を引き継ぎます。
 - 1・2 の段階（一時ファイルへの書き出し）で失敗した場合は、元のプレイリストは変更せず、残っている一時ファイルを片付けます。
 - 3 の後（4 の段階）で失敗した場合は、元のプレイリストは `OLD_` に残っているため復旧できます。完全なトランザクションではありませんが、元ファイルが失われることはありません。
 - 失敗時は残っている一時ファイルを片付けます。
