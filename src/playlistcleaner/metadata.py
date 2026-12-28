@@ -1,3 +1,4 @@
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -38,8 +39,17 @@ def read_track(path: str | Path, playlist_path: Path) -> Track:
 def read_tracks(
     paths: Sequence[str], playlist_path: Path, *, show_progress: bool = True
 ) -> list[Track]:
-    """プレイリスト内の全曲のタグを読み取る。"""
-    return [
-        read_track(path, playlist_path)
-        for path in tqdm(paths, desc="read music metadata", disable=not show_progress)
-    ]
+    """プレイリスト内の全曲のタグを読み取り、失敗した曲は空タグで続行する。"""
+    tracks: list[Track] = []
+    error_count = 0
+
+    for path in tqdm(paths, desc="read music metadata", disable=not show_progress):
+        try:
+            tracks.append(read_track(path, playlist_path))
+        except Exception as error:
+            error_count += 1
+            sys.stderr.write(f"警告: {path}: {error}\n")
+            tracks.append(Track(path=path, tags={}))
+
+    sys.stderr.write(f"読み取りエラー: {error_count} 件\n")
+    return tracks

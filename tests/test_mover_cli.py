@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from playlistcleaner import mover_cli
+from playlistcleaner import console, mover_cli
 from playlistcleaner.playlist import path_for_playlist
 
 
@@ -16,7 +16,7 @@ def test_configure_output_encoding_skips_streams_without_reconfigure(
     monkeypatch.setattr(sys, "stdout", stdout)
     monkeypatch.setattr(sys, "stderr", stderr)
 
-    mover_cli.configure_output_encoding()
+    console.configure_output_encoding()
 
     assert sys.stdout is stdout
     assert sys.stderr is stderr

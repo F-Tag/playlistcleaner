@@ -89,6 +89,32 @@ def test_read_tracks_reads_each_path(
     assert calls == [("one.mp3", playlist), ("two.mp3", playlist)]
 
 
+def test_read_tracks_continues_after_error_and_reports_warnings(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def fake_read_track(path: str, _playlist_path: Path) -> Track:
+        if path == "missing.mp3":
+            message = "not found"
+            raise FileNotFoundError(message)
+        return Track(path=path, tags={"TITLE": "Song"})
+
+    monkeypatch.setattr(metadata, "read_track", fake_read_track)
+    playlist = tmp_path / "playlist.m3u8"
+
+    tracks = metadata.read_tracks(
+        ["missing.mp3", "ok.mp3"], playlist, show_progress=False
+    )
+
+    captured = capsys.readouterr()
+    assert [(track.path, track.tags) for track in tracks] == [
+        ("missing.mp3", {}),
+        ("ok.mp3", {"TITLE": "Song"}),
+    ]
+    assert captured.err == ("警告: missing.mp3: not found\n読み取りエラー: 1 件\n")
+
+
 def test_read_tracks_enables_progress_by_default(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
