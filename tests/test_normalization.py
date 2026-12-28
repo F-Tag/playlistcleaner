@@ -8,6 +8,7 @@ from playlistcleaner.normalization import (
     LIVE_ALBUM_PATTERN,
     LIVE_TITLE_PATTERN,
     REMASTER_PATTERN,
+    base_title,
     normalize_text,
     simplify_title,
 )
@@ -36,10 +37,55 @@ def test_normalize_text(value: str, expected: str) -> None:
         ("song -tv size-", "song"),
         ("song ~short~", "song"),
         ("song", "song"),
+        ("song (part 1)", "song(part1)"),
+        ("song (part 2)", "song(part2)"),
+        ("song (part.2)", "song(part.2)"),
+        ("song [part ii]", "song[partii]"),
+        ("song {part 3}", "song{part3}"),
+        ("song (#1)", "song(#1)"),
+        ("song (Part 2)", "song(Part2)"),
+        ("song (part)", "song"),
+        ("song (part 1 remix)", "song"),
+        ("song (part 0)", "song(part0)"),
+        ("song (#a)", "song"),
     ],
 )
 def test_simplify_title(title: str, expected: str) -> None:
     assert simplify_title(title) == expected
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        ("song", "song"),
+        ("song (live)", "song"),
+        ("song live", "song"),
+        ("song live version", "song"),
+        ("song 2013 live version", "song"),
+        ("song live 2013", "song"),
+        ("song remix", "song"),
+        ("song tv size", "song"),
+        ("song instrumental", "song"),
+        ("song 2013", "song"),
+        ("song 2 live", "song2"),
+        ("1999", "1999"),
+        ("another day", "anotherday"),
+        ("song live at budokan", "songliveatbudokan"),
+        ("you belong to me", "youbelongtome"),
+        ("windy lady", "windylady"),
+        ("i want to live", "iwantto"),
+        ("曲名ライブ", "曲名"),
+        ("曲名1982ヴァージョン", "曲名"),
+        ("1982ヴァージョン", "1982ヴァージョン"),
+        ("song (part 2) live", "song(part2)"),
+        ("song remastered", "song"),
+        ("", ""),
+    ],
+)
+def test_base_title_removes_trailing_version_expressions(
+    title: str, expected: str
+) -> None:
+    assert base_title(title) == expected
 
 
 @pytest.mark.parametrize(
