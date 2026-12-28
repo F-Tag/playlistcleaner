@@ -1,5 +1,5 @@
-import os
-import tempfile
+import secrets
+import stat
 from collections.abc import Iterable
 from datetime import datetime
 from os.path import relpath
@@ -58,6 +58,9 @@ def write_playlist_lines(
 ) -> None:
     """M3U8 ファイルへ行をそのまま書き出す。"""
     with path.open("w", encoding=encoding, newline="") as file:
+        if encoding == "utf-8-sig":
+            # 空の入力でも BOM を書き出すため、空文字を1回書き込む。
+            file.write("")
         file.writelines(lines)
 
 
@@ -119,11 +122,26 @@ def write_playlist(df: pd.DataFrame, playlist_path: Path) -> None:
 
 
 def _temporary_path(directory: Path, target_name: str) -> Path:
-    file_descriptor, temp_name = tempfile.mkstemp(
-        dir=directory, prefix=f".{target_name}.", suffix=".tmp"
-    )
-    os.close(file_descriptor)
-    return Path(temp_name)
+    while True:
+        temp_path = directory / f".{target_name}.{secrets.token_hex(8)}.tmp"
+        try:
+            with temp_path.open("x"):
+                return temp_path
+        except FileExistsError:
+            continue
+
+
+def _existing_mode(path: Path) -> int | None:
+    try:
+        return stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        return None
+
+
+def _replace_file(source: Path, target: Path, mode: int | None) -> None:
+    if mode is not None:
+        source.chmod(mode)
+    source.replace(target)
 
 
 def save_results(
@@ -143,17 +161,22 @@ def save_results(
 
     output_dir.mkdir(parents=True, exist_ok=True)
     report_path = output_dir / f"{playlist_path.stem}.tsv"
-    report_temp = _temporary_path(output_dir, report_path.name)
-    playlist_temp = _temporary_path(playlist_path.parent, playlist_path.name)
+    report_temp: Path | None = None
+    playlist_temp: Path | None = None
 
     try:
+        report_temp = _temporary_path(output_dir, report_path.name)
+        playlist_temp = _temporary_path(playlist_path.parent, playlist_path.name)
         _write_report_file(df, report_temp)
         write_playlist(df, playlist_temp)
+        report_mode = _existing_mode(report_path)
+        playlist_mode = _existing_mode(playlist_path)
         archive_playlist(playlist_path)
-        report_temp.replace(report_path)
-        playlist_temp.replace(playlist_path)
+        _replace_file(report_temp, report_path, report_mode)
+        _replace_file(playlist_temp, playlist_path, playlist_mode)
     finally:
-        report_temp.unlink(missing_ok=True)
-        playlist_temp.unlink(missing_ok=True)
+        for temp_path in (report_temp, playlist_temp):
+            if temp_path is not None:
+                temp_path.unlink(missing_ok=True)
 
     return report_path

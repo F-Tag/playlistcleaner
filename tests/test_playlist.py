@@ -1,4 +1,6 @@
 import os
+import secrets
+import stat
 from datetime import datetime
 from pathlib import Path
 
@@ -212,6 +214,34 @@ def test_write_playlist_writes_unflagged_paths_in_original_order_with_bom(
     ]
 
 
+def test_write_playlist_writes_bom_when_no_tracks_remain(tmp_path: Path) -> None:
+    playlist = tmp_path / "list.m3u8"
+    df = pd.DataFrame({"path": ["drop.mp3"], "flag": [True]})
+
+    write_playlist(df, playlist)
+
+    assert playlist.read_bytes() == b"\xef\xbb\xbf"
+
+
+def test_temporary_path_retries_when_candidate_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tokens = iter(["same", "same", "other"])
+
+    def fake_token_hex(_length: int) -> str:
+        return next(tokens)
+
+    monkeypatch.setattr(secrets, "token_hex", fake_token_hex)
+
+    first = playlist_module._temporary_path(tmp_path, "list.m3u8")
+    second = playlist_module._temporary_path(tmp_path, "list.m3u8")
+
+    assert first == tmp_path / ".list.m3u8.same.tmp"
+    assert second == tmp_path / ".list.m3u8.other.tmp"
+    assert first.exists()
+    assert second.exists()
+
+
 @pytest.mark.usefixtures("_fixed_now")
 def test_save_results_writes_report_archives_and_replaces_playlist(
     tmp_path: Path,
@@ -228,6 +258,24 @@ def test_save_results_writes_report_archives_and_replaces_playlist(
     )
     leftovers = [path for path in tmp_path.rglob("*") if path.suffix == ".tmp"]
     assert leftovers == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permissions only")
+@pytest.mark.usefixtures("_fixed_now")
+def test_save_results_preserves_existing_file_permissions(tmp_path: Path) -> None:
+    playlist = tmp_path / "list.m3u8"
+    playlist.write_text("drop.mp3\nkeep.mp3\n", encoding="utf-8")
+    playlist.chmod(0o640)
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+    report = output_dir / "list.tsv"
+    report.write_text("previous", encoding="utf-8")
+    report.chmod(0o600)
+
+    save_results(_dataframe(), playlist, output_dir=output_dir)
+
+    assert stat.S_IMODE(playlist.stat().st_mode) == 0o640
+    assert stat.S_IMODE(report.stat().st_mode) == 0o600
 
 
 @pytest.mark.usefixtures("_fixed_now")
@@ -258,6 +306,53 @@ def test_save_results_dry_run_writes_only_report(tmp_path: Path) -> None:
     assert written.columns.tolist() == report_columns(_dataframe())
     assert playlist.read_text(encoding="utf-8") == "drop.mp3\nkeep.mp3\n"
     assert list(tmp_path.glob("OLD_*")) == []
+    assert [path for path in tmp_path.rglob("*") if path.suffix == ".tmp"] == []
+
+
+def test_save_results_cleans_up_when_report_temp_creation_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    playlist = tmp_path / "list.m3u8"
+    playlist.write_text("drop.mp3\nkeep.mp3\n", encoding="utf-8")
+    output_dir = tmp_path / "out"
+
+    def fail_temporary_path(_directory: Path, _target_name: str) -> Path:
+        message = "cannot create temp"
+        raise OSError(message)
+
+    monkeypatch.setattr(playlist_module, "_temporary_path", fail_temporary_path)
+
+    with pytest.raises(OSError, match="cannot create temp"):
+        save_results(_dataframe(), playlist, output_dir=output_dir)
+
+    assert playlist.read_text(encoding="utf-8") == "drop.mp3\nkeep.mp3\n"
+    assert list(tmp_path.glob("OLD_*")) == []
+    assert list(output_dir.iterdir()) == []
+    assert [path for path in tmp_path.rglob("*") if path.suffix == ".tmp"] == []
+
+
+def test_save_results_removes_report_temp_when_playlist_temp_creation_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    playlist = tmp_path / "list.m3u8"
+    playlist.write_text("drop.mp3\nkeep.mp3\n", encoding="utf-8")
+    output_dir = tmp_path / "out"
+    real_temporary_path = playlist_module._temporary_path
+
+    def fail_playlist_temp(directory: Path, target_name: str) -> Path:
+        if target_name == playlist.name:
+            message = "cannot create temp"
+            raise OSError(message)
+        return real_temporary_path(directory, target_name)
+
+    monkeypatch.setattr(playlist_module, "_temporary_path", fail_playlist_temp)
+
+    with pytest.raises(OSError, match="cannot create temp"):
+        save_results(_dataframe(), playlist, output_dir=output_dir)
+
+    assert playlist.read_text(encoding="utf-8") == "drop.mp3\nkeep.mp3\n"
+    assert list(tmp_path.glob("OLD_*")) == []
+    assert list(output_dir.iterdir()) == []
     assert [path for path in tmp_path.rglob("*") if path.suffix == ".tmp"] == []
 
 
