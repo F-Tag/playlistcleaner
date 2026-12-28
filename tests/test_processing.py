@@ -97,11 +97,38 @@ def test_normalize_tracks_normalizes_tags_and_adds_comparison_columns() -> None:
     assert result["TITLE"].tolist() == ["song (live)", ""]
     assert result["ARTIST"].tolist() == ["artist", "artist"]
     assert result["ALBUM"].tolist() == ["live album", ""]
-    assert result["DATE"].tolist() == ["0000-00-00", "2021"]
-    assert result["date_key"].tolist() == ["0000-01-01", "2021-01-01"]
+    assert result["DATE"].tolist() == ["0000-00-00", "0000-00-00"]
+    assert result["date_key"].tolist() == ["0000-01-01", "0000-01-01"]
     assert result["is_live"].tolist() == [1, 0]
     assert result["trans_title"].tolist() == ["song", ""]
     assert result["base_title"].tolist() == ["song", ""]
+
+
+def test_normalize_tracks_treats_date_of_missing_title_as_missing() -> None:
+    df = pd.DataFrame(
+        {
+            "TITLE": ["Song", "", ".", None],
+            "ARTIST": ["Artist"] * 4,
+            "ALBUM": ["Album"] * 4,
+            "DATE": ["2021", "2020", "2019-05-06", "2018"],
+        }
+    )
+
+    result = normalize_tracks(df)
+
+    assert result["TITLE"].tolist() == ["song", "", "", ""]
+    assert result["DATE"].tolist() == [
+        "2021",
+        "0000-00-00",
+        "0000-00-00",
+        "0000-00-00",
+    ]
+    assert result["date_key"].tolist() == [
+        "2021-01-01",
+        "0000-01-01",
+        "0000-01-01",
+        "0000-01-01",
+    ]
 
 
 def test_normalize_tracks_ignores_live_inside_words() -> None:
@@ -131,6 +158,9 @@ def test_normalize_tracks_ignores_live_inside_words() -> None:
         ("2021-13-01", "0000-01-01"),
         ("2021-02-30", "0000-01-01"),
         ("unknown", "0000-01-01"),
+        ("２０２１", "0000-01-01"),
+        ("٢٠٢١", "0000-01-01"),
+        ("２０２１-０５-０６", "0000-01-01"),
     ],
 )
 def test_date_key(value: str, expected: str) -> None:
@@ -528,6 +558,18 @@ def test_deduplicate_keeps_missing_title_rows_separately() -> None:
         result.drop(index=["empty1.mp3", "empty2.mp3"])["title_group"]
     )
     assert "group_pattern" not in result.columns
+
+
+def test_deduplicate_treats_date_of_missing_title_as_missing() -> None:
+    tracks = [
+        Track(path="empty.mp3", tags={"TITLE": "", "DATE": "2020"}),
+    ]
+
+    result = deduplicate(tracks).iloc[0]
+
+    assert result["DATE"] == "0000-00-00"
+    assert result["date_key"] == "0000-01-01"
+    assert not bool(result["flag"])
 
 
 def test_deduplicate_handles_an_empty_playlist() -> None:

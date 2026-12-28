@@ -26,8 +26,8 @@ CATEGORY_NORMAL = 1
 CATEGORY_ALTERNATE = 2
 CATEGORY_LIVE = 3
 CATEGORY_INSTRUMENTAL = 4
-_YEAR_PATTERN = re.compile(r"(\d{4})")
-_DATE_PATTERN = re.compile(r"(\d{4})-(\d{2})-(\d{2})")
+_YEAR_PATTERN = re.compile(r"([0-9]{4})")
+_DATE_PATTERN = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})")
 
 
 def build_dataframe(tracks: Sequence[Track]) -> pd.DataFrame:
@@ -70,6 +70,7 @@ def normalize_tracks(df: pd.DataFrame) -> pd.DataFrame:
         df[column] = df[column].fillna("").map(normalize_text)
 
     df["DATE"] = df["DATE"].fillna(DATE_MISSING)
+    df.loc[df["TITLE"] == "", "DATE"] = DATE_MISSING
     df["date_key"] = df["DATE"].map(date_key)
     df["is_live"] = df["ALBUM"].str.contains(LIVE_ALBUM_PATTERN, regex=True).astype(int)
     df["trans_title"] = df["TITLE"].map(simplify_title)
