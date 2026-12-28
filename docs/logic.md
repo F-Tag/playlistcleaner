@@ -1,35 +1,31 @@
 # 重複判定ロジックの現状
 
-- 対象: `8a2dfc1` に A-1（ドラマCD判定）と A-5（正規表現の部分一致）の修正を適用した状態
-- 対象データ: `test.m3u8`（586曲、UTF-8 BOM、CRLF）
-- 目的: 現行実装の挙動を整理し、ロジック見直しの土台にする
+- 対象: `docs/logic-decisions.md` の A-2〜C-6 を反映した現在の実装
+- 目的: 現行実装の挙動を整理する
+- 実データの集計値: 旧実装（`8a2dfc1` に A-1 / A-5 を適用した状態）の記録であり、A-2〜C-6 の適用後は再集計していない。該当箇所はその旨を付記する
 
-> このドキュメントは「現状どう動いているか」の記録です。判定仕様として妥当かどうかの結論は含みません。
-> 妥当性が疑われる箇所は [8. レビュー対象](#8-レビュー対象) に整理しています。
+> 仕様決定の経緯と理由は [docs/logic-decisions.md](logic-decisions.md) を参照してください。
 
 ---
 
 ## 0. 要約
 
-現行の判定は、次の6種類のルールを**上から順に適用**するパイプラインです。
+重複判定は次の順に適用します。
 
-1. ドラマCDを除外する
-2. 正規化後にタイトルとアーティストが完全一致する曲を除外する
-3. 同じタイトルグループ内のインストゥルメンタル版を除外する
-4. 同じタイトルグループ・アーティスト内のライブ版を除外する
-5. 同じタイトルグループ・アーティスト内の別バージョンを除外する
-6. 変換後タイトルとアーティストが一致する曲を、優先順位に従って除外する
+1. タグを読み取る（タグキーは大文字に統一。読み取れない曲は警告を出して空タグのまま続行する）
+2. ドラマCDを除外する
+3. タイトルとアーティストが完全一致する重複を、リマスター優先・非ライブ優先・新しい日付優先で1曲に絞る
+4. `title_group` と `ARTIST` のグループごとに、通常版・別バージョン・ライブ版・インストゥルメンタルのカテゴリを並列に判定し、残す曲を決める
+5. 変換後タイトルとアーティストが一致する重複を、リマスター優先・非ライブ優先・新しい日付優先で1曲に絞る
+6. 判定結果 TSV と新しい M3U8 プレイリストを出力する（`--dry-run` では TSV だけを出力する）
 
-実データでは **586曲中307曲を除外し、279曲を残しました**。最も多いのは「タイトルとアーティストの完全一致」による124曲で、除外全体の約4割を占めます。
+現行の主な特徴は以下です。
 
-現状の主な確認点は以下です。
-
-- ドラマCD判定は、正規化後の `ドラマcd` と比較するよう修正済み（A-1）
-- インストゥルメンタル判定はアーティストを無視するため、別アーティストのボーカル版を理由にカラオケ版を除外し得る
-- タイトルグループは「直前のタイトルを接頭辞として照合する」方式で、推移的でも同一曲の集合でもない
-- `wo`、`ver`、`live` などの正規表現は ASCII トークン境界を要求するよう修正済み。`every`、`forever`、`olive` には一致しない（A-5）
-- `DATE` は文字列のまま比較され、`YYYY` と `YYYY-MM-DD` が混在している
-- 完全一致重複の判定だけはリマスター優先を持たず、後段の変換後タイトル重複とは優先順位が異なる
+- バージョン系ルールは、グループ内の全行を判定してから優先順位で残す曲を決めます。インストゥルメンタルも「通常版がなければ先頭1曲を残す」に統一しました。
+- タイトルグループはベースタイトルの完全一致で決めます。順序非依存で推移的です。
+- 日付は `date_key`（`YYYY-MM-DD`）に正規化してから比較します。
+- 完全一致重複と変換後タイトル重複の優先順位は「リマスター → 非ライブ → 新しい日付」で統一しました。
+- 判定結果 TSV は固定スキーマで出力し、名前のない index 列は含めません。
 
 ---
 
@@ -44,9 +40,10 @@ flowchart TD
     RP --> RT["metadata.read_tracks<br/>TagLib でタグを読み取る"]
     RT --> DD["processing.deduplicate<br/>重複判定パイプライン"]
     DD --> SR["playlist.save_results"]
-    SR --> RPT["output/名前.tsv<br/>判定結果"]
-    SR --> OLD["OLD_名前.m3u8<br/>元プレイリスト"]
-    SR --> NEW["名前.m3u8<br/>残す曲だけ"]
+    SR -->|通常実行| RPT["output/名前.tsv<br/>判定結果"]
+    SR -->|通常実行| OLD["OLD_名前_YYYYMMDD-HHMMSS.m3u8<br/>元プレイリスト"]
+    SR -->|通常実行| NEW["名前.m3u8<br/>残す曲だけ（UTF-8 BOM）"]
+    SR -->|--dry-run| RPT
 ```
 
 ### 1.2 実行シーケンス
@@ -60,36 +57,41 @@ sequenceDiagram
     participant PR as processing.py
     participant FS as ファイル
 
-    U->>CLI: プレイリストのパス
+    U->>CLI: プレイリストのパス（--dry-run 任意）
     CLI->>PL: read_playlist(path)
-    PL->>FS: M3U8 を読み込む
+    PL->>FS: M3U8 を読み込む（UTF-8、必要なら CP932）
     FS-->>PL: 行データ
     PL-->>CLI: 曲パスのリスト
     CLI->>MD: read_tracks(entries, playlist)
     MD->>FS: 音声ファイルのタグを読む
     FS-->>MD: TITLE / ARTIST / ALBUM / DATE など
-    MD-->>CLI: Track のリスト
+    MD-->>CLI: Track のリスト（読み取りエラーは空タグで継続）
     CLI->>PR: deduplicate(tracks)
     PR-->>CLI: flag 付き DataFrame
-    CLI->>PL: save_results(df, playlist)
-    PL->>FS: TSV を書き込む
-    PL->>FS: 元ファイルを OLD_ へ移動
-    PL->>FS: 新しい M3U8 を書き込む
+    CLI->>PL: save_results(df, playlist, dry_run=...)
+    PL->>FS: 一時ファイルに TSV を書き込む
+    PL->>FS: 一時ファイルに新しい M3U8 を書き込む
+    PL->>FS: 元ファイルを OLD_ 名へ移動
+    PL->>FS: 一時ファイルを正式な場所へ移動
     PL-->>U: レポートのパス
 ```
+
+`--dry-run` のときは、`save_results()` がレポート TSV を出力するところで終了し、元プレイリストの退避と新しいプレイリストの書き込みは行いません。
 
 ### 1.3 入出力
 
 | 種別 | パス | 内容 |
 |---|---|---|
 | 入力 | 任意の `.m3u8` | 1行1パス。`#` で始まる行と空行は無視 |
-| 出力1 | `output/<プレイリスト名>.tsv` | 全曲のタグと判定結果 |
-| 出力2 | `OLD_<プレイリスト名>.m3u8` | 元のプレイリストの退避 |
-| 出力3 | `<プレイリスト名>.m3u8` | `flag=False` の曲だけを元の順序で再出力 |
+| 出力1 | `output/<プレイリスト名>.tsv` | 全曲のタグと判定結果。`--dry-run` でも出力 |
+| 出力2 | `OLD_<名前>_<YYYYMMDD-HHMMSS><拡張子>` | 元のプレイリストの退避。`--dry-run` では作らない |
+| 出力3 | `<プレイリスト名>.m3u8` | `flag=False` の曲だけを元の順序で再出力。`--dry-run` では変更しない |
 
 - 出力ディレクトリの既定値は、**カレントディレクトリからの相対パス** `output/` です。
-- 入力は `utf-8-sig`（UTF-8 BOM 可）として読みます。CP932 などの他のエンコーディングは想定していません。
-- 出力は UTF-8（BOM なし）です。
+- 入力は UTF-8（BOM 可）として読みます。`UnicodeDecodeError` になった場合は CP932 で読み直します。
+- 新しいプレイリストは常に UTF-8（BOM 付き）で出力します。入力の BOM 有無にはよりません。
+- 判定結果 TSV は UTF-8（BOM なし）です。
+- 行頭が `#` の行は `#EXTINF` なども含めてコメントとして無視します。読み取り前後の空白を除いてから判定します。
 
 ---
 
@@ -104,8 +106,9 @@ class Track:
     tags: Mapping[str, str]
 ```
 
-- `path`: プレイリストに記録するパス。通常はプレイリストからの相対パス、計算できない場合（Windows の異なるドライブなど）は絶対パス。
-- `tags`: タグ名 → **最初の値**。値が空のタグは含めません。複数値のタグは2番目以降を捨てます。
+- `path`: プレイリストに記録するパス。通常はプレイリストからの相対パス、計算できない場合（Windows の異なるドライブなど）は絶対パス。読み取りに失敗した曲は元のエントリ文字列をそのまま使います。
+- `tags`: タグ名 → **最初の空でない値**。複数値のタグは2番目以降を捨てます。
+- `metadata.read_track()` はタグキーを大文字に統一します。`title` と `TITLE` のように大文字化して同じキーになるタグが複数ある場合は、最初に現れた空でない値を使います。空の値は除きます。
 
 ### 2.2 DataFrame の列
 
@@ -114,27 +117,35 @@ class Track:
 | `TITLE` | タグ | 正規化後のタイトル |
 | `ARTIST` | タグ | 正規化後のアーティスト |
 | `ALBUM` | タグ | 正規化後のアルバム |
-| `DATE` | タグ | 年または日付。欠損時は `0000-00-00` |
+| `DATE` | タグ | 年または日付の元表記。欠損時は `0000-00-00` |
+| `date_key` | `normalize_tracks` | 比較用の日付キー（`YYYY-MM-DD`）。レポートには出力しない |
 | `path` | `Track.path` | プレイリストに記録するパス |
 | `flag` | 各ルール | `True` = 除外、`False` = 残す |
-| `is_live` | `mark_duplicate_titles` の前 | `ALBUM` が `come along` または `live` を含むなら1 |
-| `trans_title` | `normalize_tracks` | バージョン表記を除いた比較用タイトル |
-| `group_pattern` | `add_title_groups` | グループ判定に使った直前の `trans_title` |
-| `title_group` | `add_title_groups` | タイトルグループ番号 |
+| `is_live` | `normalize_tracks` | `ALBUM` が `come along` または `live` を含むなら1 |
+| `trans_title` | `normalize_tracks` | 括弧・副題などを除いた比較用タイトル（パート表記は残す） |
+| `base_title` | `normalize_tracks` | 末尾のバージョン表記・年号を除いたタイトルグループ用のキー |
+| `title_group` | `add_title_groups` | ベースタイトルごとのグループ番号 |
 | `is_remaster` | `mark_remastered` | `TITLE` が `remaster` または `aufwachen` を含むなら1 |
 
-その他、音声ファイルに存在するタグ（`GENRE`、`TRACKNUMBER` など）はそのまま列になります。
+- `group_pattern` 列は廃止しました。
+- その他、音声ファイルに存在するタグ（`GENRE`、`TRACKNUMBER` など）はそのまま列になります。
+- `date_key` の作り方は [5.3.3](#533-date_key-による日付比較) を参照してください。
 
-### 2.3 行の取捨
+### 2.3 行の取捨と読み取りエラー
 
-`build_dataframe()` は、`ARTIST` と `ALBUM` の**両方が欠損**している行を DataFrame から落とします。
+`build_dataframe()` は、`ARTIST` と `ALBUM` の両方が欠損している行も含めてすべての曲を残します。必須列がない場合は列を追加し、値がないセルは正規化時に空文字や欠損値で埋めます。
 
-- 実データでは 586行すべてが残り、落ちた行はありません。
-- 片方だけ欠損している行は残り、正規化時に空文字で埋められます。
-- `TITLE` が欠損していても、`ARTIST` か `ALBUM` があれば残ります。この場合 `trans_title` は空文字になります。
-- 落ちた行はレポートにも新しいプレイリストにも現れません。**入力から静かに消える**挙動です。
-
-また、音声ファイルの読み取りに失敗した場合は、その時点で処理全体が中断します。部分的なレポートは作られません。
+- `ARTIST` のみ、または `ALBUM` のみ欠損している行は、空文字で残して判定対象にします。
+- `TITLE` が欠損（正規化後に空文字）している行は重複判定の対象外とし、常に残します（`flag=False`）。
+  - 単独の `title_group` を割り当て、他の空タイトル行や他の曲と同じグループにしません。
+  - 完全一致重複・グループ評価・変換後タイトル重複のいずれの判定にも使いません。
+  - `trans_title`・`base_title` は空文字、`DATE` は `0000-00-00`（`date_key` は `0000-01-01`）になります。
+- 音声ファイルのタグ読み取りに失敗した曲は、例外で全体を止めず、警告を出して空タグの `Track` として続行します。
+  - 対象は存在しないファイル、壊れたファイル、権限エラー、URL エントリなどです。
+  - 警告は標準エラー出力に `警告: <曲のパス>: <エラー内容>` の形式で出します。
+  - 読み取り終了時に `読み取りエラー: <件数> 件` を標準エラー出力に出します。
+  - 読み取りに失敗した曲は空タグ行なので、上記の `TITLE` 欠損行と同じ扱いになります。新しいプレイリストには元のパスをそのまま残します。
+- 続行／停止を切り替えるオプションは設けていません（常に続行します）。
 
 ---
 
@@ -178,15 +189,22 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    A["タイトル"] --> B["丸括弧の内容を除去"]
-    B --> C["角括弧の内容を除去"]
-    C --> D["波括弧の内容を除去"]
+    A["タイトル"] --> B["丸括弧を処理"]
+    B --> C["角括弧を処理"]
+    C --> D["波括弧を処理"]
     D --> E["ハイフン対の内容を除去"]
     E --> F["チルダ対の内容を除去"]
     F --> G["ハイフン・チルダ・空白を除去"]
 ```
 
-実データでの例:
+括弧類（`()`・`[]`・`{}`）は、中身が前後の空白を除いて回数・パート表記に一致する場合だけ曲名の一部として残し、それ以外は中身ごと除去します。
+
+- パート表記: `part` + 任意の区切り（空白・`.`）+ 数字またはローマ数字、または `#` + 数字
+- 大文字小文字は区別しません。
+- 例: `(part 1)`、`(part.2)`、`[part ii]`、`(#1)`
+- `(Part 2)` のように大文字が残っている場合は、その表記をそのまま残します。
+
+例:
 
 | `TITLE` | `trans_title` |
 |---|---|
@@ -194,19 +212,62 @@ flowchart LR
 | `First Luck ～初めての幸運～` | `firstluck` |
 | `Paper Doll ~ This Could Be the Night` | `paperdoll` |
 | `Mighty Smile (魔法の微笑)` | `mightysmile` |
-| `Mighty Smile (魔法の微笑み)` | `mightysmile` |
 | `Christmas Eve (English Version)` | `christmaseve` |
 | `2000トンの雨 [2003 New Vocal Remix]` | `2000トンの雨` |
 | `I Love You Part I` | `iloveyouparti` |
 | `I Love You Part II` | `iloveyoupartii` |
+| `song (part 1)` | `song(part1)` |
+| `song (part 2)` | `song(part2)` |
+| `song (part.2)` | `song(part.2)` |
+| `song [part ii]` | `song[partii]` |
+| `song (#1)` | `song(#1)` |
+| `song (live)` | `song` |
 
-この処理は「バージョン違いを同じ曲としてまとめる」ために働きますが、同時に**曲名の一部を情報として捨てています**。
+注意点:
 
-- 括弧内が `Part 1` / `Part 2` のような意味のある区分でも除去されます。
-- `-...-` や `~...~` の副題も除去されます。
-- 入れ子の括弧は想定していません。`Song (Live (Remix))` のようなタイトルでは `)` が残る可能性があります。
-- ハイフンは `-...-` の対で除去したあと、残った `-` もすべて除去されます。`x-y-z` は `xz` になります。
-- ASCII のハイフン以外（en dash、em dash など）は除去対象外です。
+- パート表記はバージョン表記ではないため、`trans_title` が異なり、ベースタイトルも別グループになります。
+- パート表記以外の括弧や `-...-`・`~...~` の副題は現状どおり除去されます。パート表記の判定に一致しない `(part)` や `(part 1 remix)` も除去されます。
+- 入れ子の括弧、ASCII 以外のハイフン（en dash、em dash など）、`!`・`&` の記号統一は対象外です。
+
+### 3.3 `base_title()`
+
+タイトルグループ用のキー `base_title` を、正規化済みの `TITLE` から作ります。
+
+手順:
+
+1. 末尾からバージョン表記を取り除けるだけ取り除きます。
+   - ライブ: `live`、`ライブ`
+   - 別バージョン: `tv`、`short`、`singles?`、`remix(?:es)?`、`mix(?:es)?`、`wo`、`edit(?:ed)?`、`ver`、`style`、`another`、`versions?`、`recordings?`、`reprise`、`mode`、`ヴァージョン`、`バージョン`、`size`
+   - インストゥルメンタル: `instrumentals?`、`without vocals?`、`backing track`、`karaoke`、`inst`、`off vocal`、`vocalless`、`カラオケ`、`ヴォーカルレス`
+   - リマスター: `remaster(?:ed)?`
+   - 末尾の4桁年号（`19xx` / `20xx`）も単独で取り除きます。年号以外の数字は単独では取り除きません（`song 2 live` → `song2`）。
+   - 日本語の表記は空白なしで付いていても取り除きます（`曲名ライブ`、`曲名1982ヴァージョン`）。
+   - ASCII の表記は語中では取り除きません（`songlive` はそのまま）。また、バージョン表記と年号が連続している場合はまとめて取り除きます（`song 2013 live version`、`song live 2013` → `song`）。
+2. 残りを `simplify_title()` と同等に整形します（括弧・ハイフン対・チルダ対の除去、ハイフン・チルダ・空白の除去）。
+3. 取り除いた結果が空になった場合は、元の `trans_title` をキーにします（`1999` のような年号だけの曲名など）。
+
+例:
+
+| `TITLE` | `base_title` |
+|---|---|
+| `song` / `song live` / `song (live)` / `song 2013 live version` | `song` |
+| `song remix` / `song tv size` / `song instrumental` / `song 2013` | `song` |
+| `song 2 live` | `song2` |
+| `1999` | `1999` |
+| `another day` | `anotherday` |
+| `song live at budokan` | `songliveatbudokan` |
+| `you belong to me` | `youbelongtome` |
+| `windy lady` | `windylady` |
+| `i want to live` | `iwantto` |
+| `曲名ライブ` / `曲名1982ヴァージョン` | `曲名` |
+| `1982ヴァージョン` | `1982ヴァージョン`（`trans_title` にフォールバック） |
+| `song (part 2) live` | `song(part2)` |
+
+既知の割り切り:
+
+- `song live at budokan` のように、括弧なしでバージョン表記の後ろに語が続く場合は取りこぼして別グループになります。括弧付きなら `simplify_title()` で除去されます。
+- `i want to live` のように末尾の語が曲名の一部の場合は削られます。
+- 末尾の4桁年号を単独で除去するため、`song 2013` という別曲は `song` に併合されます。
 
 ---
 
@@ -214,81 +275,57 @@ flowchart LR
 
 ### 4.1 目的
 
-バージョン判定（インストゥルメンタル、ライブ、別バージョン）は、いきなり全曲を比較するのではなく、`title_group` という単位に分けてから比較します。
+バージョン判定（インストゥルメンタル、ライブ、別バージョン）は、全曲を直接比較するのではなく、`title_group` と `ARTIST` の組を単位に分けてから比較します。
 
 ### 4.2 アルゴリズム
 
+`normalize_tracks()` が各行の `base_title` を作り、`add_title_groups()` がベースタイトルの完全一致で `title_group` を割り当てます。
+
 ```mermaid
 flowchart TD
-    A["trans_title 昇順<br/>DATE 降順でソート"] --> B["先頭から1行ずつ処理"]
-    B --> C{"現在の trans_title が<br/>直前の trans_title で始まる?"}
-    C -->|はい| D["直前と同じ title_group"]
-    C -->|いいえ| E["新しい title_group"]
-    D --> F["次の行"]
-    E --> F
-    F --> C
+    A["base_title を昇順に並べる<br/>（空でないタイトルの行）"] --> B["先頭から1, 2, ... とグループ番号を振る"]
+    B --> C["TITLE が空の行には<br/>入力順に単独の番号を振る"]
+    C --> D["各行に title_group を設定"]
 ```
 
 擬似コード:
 
 ```python
-df = df.sort_values(["trans_title", "DATE"], ascending=[True, False])
-patterns = roll(
-    df["trans_title"].to_numpy(), 1
-)  # 直前の trans_title。先頭行は最終行を参照
-group = 0
-for pattern, title in zip(patterns, df["trans_title"]):
-    if not re.match("^" + re.escape(str(pattern)), title):
-        group += 1
-    df["title_group"] = group
-    df["group_pattern"] = pattern
+bases = sorted({b for b, title in rows if title != ""})
+group_numbers = {base: number for number, base in enumerate(bases, start=1)}
+next_group = len(bases) + 1
+for base, title in rows:
+    if title == "":
+        title_group = next_group
+        next_group += 1
+    else:
+        title_group = group_numbers[base]
 ```
 
-重要なのは、**比較対象が「直前の1行」だけ**という点です。
+- ベースタイトルが完全一致する行だけを同じグループにします。
+- グループ番号はベースタイトルの昇順で1から振ります。`TITLE` が空の行は、その後ろに続く番号を入力順に個別に割り当てます。
+- `add_title_groups()` は行の並びを並び替えません。
+- 以前の「直前の行との接頭辞比較」と `group_pattern` 列は廃止しました。
 
-- 同じ `trans_title` の行はソート後に隣接するため、同じグループになります。
-- 接頭辞関係が連続していれば同じグループになります。
-- 途中に別のタイトルが挟まると、同じ接頭辞でも別グループになります。
-- 逆に、別の曲でも接頭辞関係があれば同じグループになります。
+### 4.3 例
 
-### 4.3 実データでの例
-
-**同じ接頭辞でも分割される例（過小統合）**
-
-| `trans_title` | `group_pattern` | `title_group` |
+| タイトル | ベースタイトル | 結果 |
 |---|---|---|
-| `you` | `yellowcab` | 159 |
-| `youbelongtome` | `you` | 159 |
-| `youbetterrun` | `youbelongtome` | 160 |
-| `youmakemefeelbrandnew` | `youbetterrun` | 161 |
-| `youreyes` | `youmakemefeelbrandnew` | 162 |
-
-`you` と `youbetterrun` は接頭辞関係にありますが、間に `youbelongtome` が入るため別グループです。
-
-**別の曲でも同じグループになる例（過大統合）**
-
-| `trans_title` | `title_group` | 備考 |
-|---|---|---|
-| `angel` | 5 | 「Angel」 |
-| `angelofthelight` | 5 | 「Angel of the Light」 |
-| `angelswehaveheardonhigh` | 6 | 「Angels We Have Heard on High」 |
-| `wind` | 157 | 「Wind」 |
-| `windylady` | 157 | 「Windy Lady」 |
-| `you` | 159 | 「You」 |
-| `youbelongtome` | 159 | 「You Belong to Me」 |
-| `いつか` | 165 | 「いつか」 |
-| `いつか晴れた日に` | 165 | 「いつか晴れた日に」 |
-
-`angel` と `angelswehaveheardonhigh` は同じ接頭辞ですが、間に `angelofthelight` が入るため別グループです。一方、`wind` と `windylady` は別曲ですが同じグループです。
+| `Song` / `Song Live` / `Song (Live)` / `Song 2013 Live Version` / `Song Remix` / `Song TV Size` / `Song Instrumental` | `song` | 同じグループ |
+| `Song 2013` | `song` | 同じグループ（末尾の4桁年号を除去） |
+| `1999` | `1999`（元の `trans_title` にフォールバック） | 年号だけの曲名はそのまま |
+| `Another Day` | `anotherday` | そのまま（`Day` とは別） |
+| `Song Live at Budokan` | `songliveatbudokan` | 別グループ（取りこぼし） |
+| `You` / `You Belong to Me` | `you` / `youbelongtome` | 別グループ |
+| `Wind` / `Windy Lady` | `wind` / `windylady` | 別グループ |
+| `Song (Part 2)` / `Song (Part 1)` | `song(part2)` / `song(part1)` | 別グループ |
 
 ### 4.4 性質と限界
 
-- **推移的ではない**: `A` が `B` の接頭辞、`B` が `C` の接頭辞でも、`A` と `C` が同じグループになるとは限りません。
-- **同一曲の集合ではない**: 接頭辞が同じ別曲を巻き込みます。
-- **ソート順に依存**: 曲を追加・削除するとグループ番号と境界が変わります。同じ曲集合でも、別の曲が挟まるだけで判定結果が変わります。
-- **先頭行の `group_pattern` は最終行のタイトル**: `roll` の仕様です。通常は一致しませんが、最終行が先頭行の接頭辞だと先頭行がグループ0になり得ます。
-- **空の `trans_title`**: `re.match("^", title)` はすべてのタイトルに一致します。実データには空の `trans_title` はありませんが、タイトル欠損があると直後の行が同じグループに吸い込まれます。
-- **グループ番号は安定したIDではない**: レポートの並び順に使われますが、曲の同一性を表すIDではありません。
+- **順序非依存・推移的**: 曲の並び順が変わってもグループは変わりません。
+- **同一曲の集合ではない**: ベースタイトルが同じ別曲を巻き込むことがあります（`Song 2013` と `Song` など）。
+- **取りこぼしがある**: バージョン表記の後ろに語が続く場合や、曲名の一部がバージョン表記と同じ語の場合は意図しないベースタイトルになり得ます。
+- **グループ番号は曲の同一性を表さない**: レポートの並び順に使う番号です。曲の集合が変われば番号も変わります。
 
 ---
 
@@ -298,302 +335,175 @@ for pattern, title in zip(patterns, df["trans_title"]):
 
 ```mermaid
 flowchart TD
-    A["Track のリスト"] --> B["build_dataframe<br/>タグを列に変換"]
-    B --> C["normalize_tracks<br/>表記ゆれの正規化"]
-    C --> D["add_title_groups<br/>タイトルグループ付与"]
+    A["Track のリスト"] --> B["build_dataframe<br/>全曲を DataFrame に変換"]
+    B --> C["normalize_tracks<br/>正規化・date_key・trans_title・base_title"]
+    C --> D["add_title_groups<br/>title_group 付与"]
     D --> E["mark_initial_flags<br/>ドラマCD"]
-    E --> F["mark_duplicate_titles<br/>完全一致重複"]
-    F --> G["sort<br/>title_group, DATE 降順"]
-    G --> H["mark_instrumentals<br/>インストゥルメンタル"]
-    H --> I["mark_live_versions<br/>ライブ版"]
-    I --> J["mark_alternate_versions<br/>別バージョン"]
-    J --> K["mark_remastered<br/>is_remaster 列を追加"]
-    K --> L["mark_duplicate_trans_titles<br/>変換後タイトル重複"]
-    L --> M["mark_remaining_live_versions<br/>残存ライブ版"]
-    M --> N["flag 付き DataFrame"]
+    E --> F["mark_remastered<br/>is_remaster 列を追加"]
+    F --> G["mark_duplicate_titles<br/>完全一致重複"]
+    G --> H["mark_version_duplicates<br/>グループごとの並列評価"]
+    H --> I["mark_duplicate_trans_titles<br/>変換後タイトル重複"]
+    I --> J["flag 付き DataFrame"]
 ```
 
-| 順序 | 関数 | 対象 | グループキー | 主な条件 | 実データの新規除外 |
-|---:|---|---|---|---|---:|
-| 1 | `mark_initial_flags` | 全行 | なし | `ARTIST == "ドラマCD"` | 0 |
-| 2 | `mark_duplicate_titles` | 全行 | `TITLE`, `ARTIST` | 完全一致の2件目以降 | 124 |
-| 3 | `mark_instrumentals` | 未フラグ行 | `title_group` | インストゥルメンタル表記 | 38 |
-| 4 | `mark_live_versions` | 未フラグ行 | `title_group`, `ARTIST` | `live` / `ライブ` | 70 |
-| 5 | `mark_alternate_versions` | 未フラグ行 | `title_group`, `ARTIST` | 別バージョン表記 | 40 |
-| 6 | `mark_remastered` | 全行 | なし | `remaster` / `aufwachen` | 0（列追加のみ） |
-| 7 | `mark_duplicate_trans_titles` | 全行 | `trans_title`, `ARTIST` | 変換後タイトルの一致 | 33 |
-| 8 | `mark_remaining_live_versions` | 未フラグ行 | `title_group`, `ARTIST` | `is_live == 1` | 2 |
+| 順序 | 関数 | 対象 | グループキー | 主な条件 |
+|---:|---|---|---|---|
+| 1 | `mark_initial_flags` | 全行 | なし | `ARTIST == "ドラマCD"` かつ `TITLE` が空でない |
+| 2 | `mark_remastered` | 全行 | なし | `remaster` / `aufwachen`（列追加のみ） |
+| 3 | `mark_duplicate_titles` | `TITLE` が空でない行 | `TITLE`, `ARTIST` | 完全一致の2件目以降 |
+| 4 | `mark_version_duplicates` | 未フラグかつ `TITLE` が空でない行 | `title_group`, `ARTIST` | カテゴリごとの並列評価 |
+| 5 | `mark_duplicate_trans_titles` | `TITLE` が空でない行 | `trans_title`, `ARTIST` | 変換後タイトルの一致 |
 
-### 5.2 フラグの単調性
+### 5.2 フラグの単調性と評価対象
 
-```mermaid
-stateDiagram-v2
-    [*] --> Unflagged
-    Unflagged --> Flagged: いずれかのルールが該当
-    Flagged --> Flagged: 後続ルールは False に戻さない
-    Flagged --> [*]
-```
-
-- `flag` は `False` から `True` にしか変わりません。一度除外された曲が後から復活することはありません。
-- `mark_initial_flags` が最初に全行を `False` で初期化します。
-- バージョン系のルールは `df[~df["flag"]]` を対象にするため、**先に除外された曲は後続の判定に参加しません**。
-- `mark_duplicate_titles` と `mark_duplicate_trans_titles` は全行を対象にしますが、`True` を `False` に戻すことはありません。
-
-このため、**ルールの適用順が最終結果を左右します**。同じ曲でも、先に別のルールで除外されると、後続ルールの「残す側」になれません。
+- `flag` は `mark_initial_flags` が全行を `False` で初期化し、その後は `True` にしか変わりません。一度除外された曲が後から復活することはありません。
+- グループ評価（`mark_version_duplicates`）は、ドラマCD（`mark_initial_flags`）と完全一致重複（`mark_duplicate_titles`）で既に `flag=True` になった行と、`TITLE` が空の行を対象にしません。また、残す1曲を決める比較にも含めません。
+- 変換後タイトル重複（`mark_duplicate_trans_titles`）は `flag=True` の行も並びには含めますが、`flag` 昇順で並べるため未フラグの行が優先され、すでに除外された行が復活することはありません。
+- バージョン系のルール（インストゥルメンタル・別バージョン・ライブ版）は互いに逐次適用されません。同じグループの全行を並列に評価します。
 
 ### 5.3 各ステージの詳細
 
 #### 5.3.1 `mark_initial_flags()` — ドラマCD
 
 - 意図: `ARTIST` が `ドラマCD` の曲を除外する。
-- 実装: `df["ARTIST"] == DRAMA_CD_ARTIST` で `flag=True`。
-- `DRAMA_CD_ARTIST` は `normalize_text("ドラマCD")` で生成するため、`normalize_tracks()` 後の `ドラマcd` と一致します（A-1 修正済み）。
-- 実データには `ARTIST` に「ドラマ」を含む曲がないため、除外は0件です。
+- 実装: `(ARTIST == DRAMA_CD_ARTIST) & (TITLE != "")` で `flag=True`。
+- `DRAMA_CD_ARTIST` は `normalize_text("ドラマCD")` で生成するため、`normalize_tracks()` 後の `ドラマcd` と一致します（A-1）。
+- `TITLE` が空の行は常に残すため、`ARTIST` が `ドラマCD` でも除外しません。
 - 統合テスト `test_deduplicate_flags_drama_cd_tracks` が、パイプライン全体を通してドラマCDが除外されることを検証します。
 
 #### 5.3.2 `mark_duplicate_titles()` — 完全一致重複
 
-- 並び替え: `TITLE` 昇順、`is_live` 昇順、`DATE` 降順
-- 判定: `(TITLE, ARTIST)` の重複のうち、**並び替え後の2件目以降**を `flag=True`
+- 並び替え: `TITLE` 昇順、`is_remaster` 降順、`is_live` 昇順、`date_key` 降順（安定ソート）
+- 判定: `TITLE` が空でない行のうち、`(TITLE, ARTIST)` の重複の**並び替え後の2件目以降**を `flag=True`
 - 残す優先順位:
-  1. 非ライブ（`is_live=0`）
-  2. `DATE` が新しい
-  3. 同点なら元の入力順
+  1. リマスター（`is_remaster=1`）
+  2. 非ライブ（`is_live=0`）
+  3. `date_key` が新しい
+  4. 同点なら元の入力順
 
 ```mermaid
 flowchart LR
-    A["TITLE 昇順"] --> B["is_live 昇順<br/>非ライブ優先"]
-    B --> C["DATE 降順<br/>新しい順"]
-    C --> D["duplicated で<br/>先頭以外を flag"]
+    A["TITLE 昇順"] --> B["is_remaster 降順<br/>リマスター優先"]
+    B --> C["is_live 昇順<br/>非ライブ優先"]
+    C --> D["date_key 降順<br/>新しい順"]
+    D --> E["duplicated で<br/>先頭以外を flag"]
 ```
-
-実データ:
-
-- 完全一致グループ: 89組
-- グループサイズ: 2件が62組、3件が20組、4件が6組、5件が1組
-- 同じアルバム内の重複: 2組
-- 同じ `DATE` の重複: 5組
-- 最終的にグループ全員が除外された完全一致グループ: 22組（ライブ版やカラオケ版が全滅し、別タイトルの通常版が残るケース）
-
-例:
-
-| `TITLE` | `ALBUM` | `DATE` | `is_live` | 結果 |
-|---|---|---|---:|---|
-| `bomber` | `opus ~all time best 1975-2012~ [disc 1]` | 2012 | 0 | 残す |
-| `bomber` | `go ahead!` | 2002-01-01 | 0 | 除外 |
-| `bomber` | `come along` | 1979 | 1 | 除外 |
 
 注意点:
 
-- `is_remaster` はこの時点ではまだ存在しません。**完全一致重複ではリマスター優先が働きません。**
-- アルバム名は直接見ていません。`is_live` を通じてのみ間接的に影響します。
-- 正規化後の `TITLE` が完全一致する必要があります。`Song` と `Song!` は別物です。
+- `is_remaster` は `mark_duplicate_titles` より前に作ります。リマスター版は新しい通常版より優先されます。
 - 同じタイトル・アーティストでも、別録音・別演奏なら区別できません。音声指紋は使っていません。
+- `TITLE` が空の行は判定対象外です。
 
-#### 5.3.3 バージョン系ルールの前の並び替え
+#### 5.3.3 `date_key` による日付比較
 
-`mark_instrumentals` の前に、`title_group` 昇順、`DATE` 降順で並び替えます。
+`normalize_tracks()` が `DATE` から比較用の `date_key`（`YYYY-MM-DD`）を作ります。
 
-- 同じグループ内では、`DATE` が新しい曲が先頭になります。
-- 後述の「全曲一致時に先頭を残す」ルールは、この並びの先頭を残します。
-- `DATE` は文字列比較なので、`YYYY` と `YYYY-MM-DD` が混在すると単純な時系列になりません（[8.6](#86-date-が文字列で比較される)）。
+| `DATE` の値 | `date_key` |
+|---|---|
+| `YYYY-MM-DD`（実在する日付） | そのまま |
+| `YYYY` | `YYYY-01-01` |
+| `0000-00-00`（欠損） | `0000-01-01`（最古） |
+| 解釈できない値・`0000` で始まる日付 | `0000-01-01` |
 
-#### 5.3.4 `mark_instrumentals()` — インストゥルメンタル版
+- `2021` と `2021-01-01` は同じ日付として扱い、同じ年では実日付付きのほうが新しくなります。
+- `DATE` で並べるすべての箇所（`mark_duplicate_titles`、`mark_version_duplicates` の先頭1曲の選択、`mark_duplicate_trans_titles`）で `date_key` を使います。
+- レポートの `DATE` 列は元の表記を維持し、`date_key` は出力しません。
 
-```mermaid
-flowchart TD
-    A["未フラグの行"] --> B["title_group でグループ化"]
-    B --> C{"グループの行数 >= 2?"}
-    C -->|いいえ| Z["何もしない"]
-    C -->|はい| D["TITLE が pattern に一致する行を抽出"]
-    D --> E{"一致行がグループ全行?"}
-    E -->|いいえ| F["一致行をすべて flag=True"]
-    E -->|はい| I["何もしない（全曲残す）"]
-```
+#### 5.3.4 `mark_version_duplicates()` — バージョン系の並列評価
 
-- グループキー: `title_group` のみ。**`ARTIST` を含みません。**
-- パターン（ASCII トークンは境界付き）: `instrumentals?` / `without vocals?` / `backing track` / `karaoke` / `inst` / `off vocal` / `vocalless` / `カラオケ` / `ヴォーカルレス`
-- 一致する行がグループの一部なら、その行をすべて除外。
-- 一致する行がグループ全行なら、**何も除外せず全曲残す**。
+グループキーは `title_group` と `ARTIST` です（A-2・A-4）。評価対象は `flag=False` かつ `TITLE` が空でない行だけです。
 
-実データでは38曲を除外しました。主な例:
+**カテゴリ**
 
-- `2000トンの雨 [karaoke]`
-- `cheer up! the summer (original karaoke)`
-- `circus town (original karaoke)`
-- `endless game (original karaoke)`
-- `windy lady [karaoke]`
+各行は次の順に判定し、最初に該当したカテゴリにします（下位カテゴリから先に判定します）。
 
-注意点:
+| 判定順 | カテゴリ | 条件 | 優先度 |
+|---:|---|---|---:|
+| 1 | インストゥルメンタル | `TITLE` が `INSTRUMENTAL_PATTERN` に一致 | 4（最低） |
+| 2 | 別バージョン | `TITLE` が `ALTERNATE_VERSION_PATTERN` に一致 | 2 |
+| 3 | ライブ版 | `TITLE` が `LIVE_TITLE_PATTERN` に一致、または `is_live == 1`（アルバム由来） | 3 |
+| 4 | 通常版 | いずれにも該当しない | 1（最高） |
 
-- アーティストを無視するため、別アーティストのボーカル版を理由にカラオケ版を除外できます。
-  - 実例: グループ119で、山下達郎の `reborn (original karaoke)` が、セリ（門脇麦）の `reborn` を理由に除外されています。逆にセリ版のカラオケも、山下達郎の `reborn` を理由に除外されています。
-- グループ全行がインストゥルメンタルなら全曲残ります。ライブ版・別バージョンは「全曲一致なら1曲残す」ので、**ルール間で挙動が不統一**です。
-- `without vocals` / `backing track` に限定し、`inst` には境界を付けたため、`Without You` や `instant` には一致しません（A-5 修正済み）。
-- 実データで最終的に残ったインストゥルメンタル表記の曲は2曲でした。いずれもグループに競合する通常版がいないためです。
+**グループ内の扱い**
 
-#### 5.3.5 `mark_live_versions()` — ライブ版（タイトル基準）
+- グループ内に通常版が1曲でもあれば、通常版をすべて残し、バージョン系（別バージョン・ライブ版・インストゥルメンタル）をすべて除外します。
+- 通常版がなければ、残っている中で最も優先度の高いカテゴリ（数値が最小のカテゴリ）を特定し、そのカテゴリの行だけを候補として先頭1曲だけ残します。下位カテゴリの行はすべて除外します。
+  - 同一カテゴリ内の先頭1曲は `is_remaster` 降順 → `is_live` 昇順 → `date_key` 降順 → 元の入力順（index 昇順）で決めます。
+- 通常版は1グループに複数残り得ます。通常版同士の重複は完全一致重複と変換後タイトル重複のステージで処理します。
 
 ```mermaid
 flowchart TD
-    A["未フラグの行"] --> B["title_group + ARTIST でグループ化"]
-    B --> C{"グループの行数 >= 2?"}
-    C -->|いいえ| Z["何もしない"]
-    C -->|はい| D["TITLE が live または ライブ を含む行を抽出"]
-    D --> E{"一致行がグループ全行?"}
-    E -->|いいえ| F["一致行をすべて flag=True"]
-    E -->|はい| G["先頭以外を flag=True"]
+    A["未フラグ・TITLE ありの行を<br/>title_group + ARTIST でグループ化"] --> B["各行のカテゴリを判定"]
+    B --> C{"通常版がある?"}
+    C -->|はい| D["通常版をすべて残し<br/>バージョン系を除外"]
+    C -->|いいえ| E["最も優先度の高いカテゴリを特定"]
+    E --> F["そのカテゴリの行だけを候補に<br/>優先順位で先頭1曲を残し<br/>他は除外"]
 ```
 
-- グループキー: `title_group` + `ARTIST`
-- パターン: `live`（ASCII トークン境界付き）または `ライブ`
-- 一部一致なら一致行をすべて除外。
-- 全曲一致なら**先頭1曲を残し、残りを除外**。
-- 先頭は、直前の `title_group` 昇順・`DATE` 降順の並びで決まります。
+**グループ構成ごとの結果（同一グループ・同一アーティスト）**
 
-実データでは70曲を除外しました。主な例:
-
-- `bella notte (2013 live version) [2013 12 19 at 大阪フェスティバルホール]`
-- `bella notte (2019 live version) [2019 8 17 at 神奈川県民ホール]`
-- `bella notte [live]`
-- `candy [live]`
-- `circus town [live]`
-- `daydream [live]`
+| グループ構成 | 結果 |
+|---|---|
+| 通常版 + カラオケ + ライブ | 通常版が残る |
+| カラオケ + ライブ | ライブの先頭1曲が残る（カラオケは除外） |
+| カラオケ + 別バージョン | 別バージョンの先頭1曲が残る |
+| カラオケのみ | 先頭1曲だけ残る |
+| ライブのみ | ライブの先頭1曲が残る |
+| 別バージョンのみ | 別バージョンの先頭1曲が残る |
+| 通常版のみ（複数） | 通常版をすべて残す（重複は完全一致・変換後タイトル重複で処理） |
 
 注意点:
 
-- タイトルの `live` を見るだけで、アルバムの `is_live` は見ません。ライブアルバムでもタイトルに `live` がなければこのステージでは除外されません。
-- `live` は ASCII トークン境界を要求するため、`olive`、`alive`、`delivery`、`outlive` には一致しません（A-5 修正済み）。
-- 全曲一致時に残すのは「その時点の並びの先頭」であり、明確な「最良版」を選んでいるわけではありません。
+- インストゥルメンタルも他のバージョン系と同じく「通常版がなければ先頭1曲を残す」対象です（A-3）。全曲一致時に全曲残す例外はありません。
+- 同じ `title_group` でも `ARTIST` が異なれば別グループとして評価します。別アーティストのボーカル版を理由にカラオケ版が除外されることはありません。
+- グループ内の比較対象は未フラグの行だけです。すでに完全一致重複などで除外された行は、通常版であっても「通常版がある」と判定する材料に含めません。
+- 全曲一致時に残すのは、明確な「最良版」ではなく上記の優先順位で選んだ1曲です。
 
-#### 5.3.6 `mark_alternate_versions()` — 別バージョン
-
-- グループキー: `title_group` + `ARTIST`
-- パターン（ASCII トークンは前後が ASCII 英数字でないことを要求）:
-  `tv` / `short` / `singles?` / `remix(?:es)?` / `mix(?:es)?` / `wo` / `edit(?:ed)?` / `ver` / `style` / `another` / `versions?` / `recordings?` / `reprise` / `mode` / `ヴァージョン` / `バージョン`
-- 一部一致なら一致行をすべて除外。
-- 全曲一致なら先頭1曲を残し、残りを除外。
-
-実データでは40曲を除外しました。主な例:
-
-- `2000トンの雨 [2003 new vocal remix]`
-- `2000トンの雨 (2003 new vocal remix)`
-- `blue midnight (1st mix)`
-- `funky flushin [1982ヴァージョン]`
-- `i love you [acappella 120sec version]`
-- `inserted songs into let s dance baby (2012 グループ サウンズ version)`
-- `reborn (harmonica version)`
-- `the girl in white (early version)`
-- `white christmas (happy xmas show! version)`
-
-注意点:
-
-- ASCII トークンは前後が ASCII 英数字でない場合だけ一致するため、`every`、`forever`、`never`、`overture`、`world`、`wonder`、`lover` の中の `ver` / `wo` には一致しません（A-5 修正済み）。
-  - 修正前は `every night [2012 new remaster]` が `every` の中の `ver` に、`forever mine` が `forever` の中の `ver` に、`joy to the world` が `world` の中の `wo` に一致していました。
-  - 実データでは、これらの曲に競合する未フラグ曲がいなかったため最終結果は変わりませんでした。修正後も除外307曲・残存279曲は同じです。
-- 日本語トークン（`ヴァージョン`、`バージョン`、`カラオケ`、`ライブ` など）には ASCII 境界を付けないため、`1982ヴァージョン` のように数字の直後にある表記にも一致します。
-- `single`、`another`、`style`、`mode` は曲名の一部としても現れ得ます。
-- 全曲一致時に残すのは、その時点の並びの先頭です。
-
-#### 5.3.7 `mark_remastered()` — リマスター列
+#### 5.3.5 `mark_remastered()` — リマスター列
 
 - `TITLE` が `remaster` / `remastered` / `aufwachen`（ASCII トークン境界付き）を含む場合に `is_remaster=1`。
 - このステージ自体は `flag` を変更しません。
-- `is_remaster` は後続の `mark_duplicate_trans_titles` の並び替えでのみ使われます。
-- `aufwachen` は現行コードにのみ存在する指定で、意図はコードから読み取れません。実データには該当曲がありません。
+- `is_remaster` は完全一致重複・バージョン系の並列評価・変換後タイトル重複の並び替えで使われます。
 - アルバム名の `remaster` は見ません。タイトルに `remaster` がないリマスター盤は `is_remaster=0` です。
 
-#### 5.3.8 `mark_duplicate_trans_titles()` — 変換後タイトル重複
+#### 5.3.6 `mark_duplicate_trans_titles()` — 変換後タイトル重複
 
-- 並び替え: `trans_title` 昇順、`flag` 昇順、`is_remaster` 降順、`is_live` 昇順、`DATE` 降順
-- 判定: `(trans_title, ARTIST)` の重複のうち、**並び替え後の2件目以降**を `flag=True`
+- 並び替え: `trans_title` 昇順、`flag` 昇順、`is_remaster` 降順、`is_live` 昇順、`date_key` 降順（安定ソート）
+- 判定: `TITLE` が空でない行のうち、`(trans_title, ARTIST)` の重複の**並び替え後の2件目以降**を `flag=True`
 
 ```mermaid
 flowchart LR
     A["trans_title<br/>昇順"] --> B["flag<br/>昇順<br/>未フラグ優先"]
     B --> C["is_remaster<br/>降順<br/>リマスター優先"]
     C --> D["is_live<br/>昇順<br/>非ライブ優先"]
-    D --> E["DATE<br/>降順<br/>新しい順"]
+    D --> E["date_key<br/>降順<br/>新しい順"]
     E --> F["duplicated で<br/>先頭以外を flag"]
 ```
 
-実データでは33曲を除外しました。主な例:
-
-| 残す曲 | 除外する曲 | 決め手 |
-|---|---|---|
-| `donut song (2023 new remaster)` | `donut song`（1998） | リマスター優先 |
-| `get back in love (2020 remaster)` | `get back in love`（1988） | リマスター優先 |
-| `lady blue (2020 remaster)` | `lady blue`（1991） | リマスター優先 |
-| `mermaid (2020 remaster)` | `mermaid`（1991） | リマスター優先 |
-| `the girl in white (2020 remaster)` | `the girl in white`（1988） | リマスター優先 |
-| `juvenile のテーマ ~瞳の中のrainbow~`（非ライブ） | 同名のライブ版 | 非ライブ優先 |
-| `love talkin (honey it's you)`（非ライブ） | `love talkin`（ライブ） | 非ライブ優先 |
-| `いつか (someday)`（非ライブ） | `いつか`（ライブ） | 非ライブ優先 |
-| `silent night`（2013） | `silent night (聖夜)`（1986） | DATE 優先 |
-| `クリスマス・イブ`（2025） | `クリスマス・イブ (key in d)`（2013） | DATE 優先 |
-
 注意点:
 
-- `flag` が `is_remaster` より優先されます。つまり、**すでに除外済みのリマスター版は復活しません**。
-- `trans_title` が同じになるのは、`simplify_title` が括弧・副題・バージョン表記を落とした結果です。別曲が同じ `trans_title` になる可能性があります。
-- `DATE` は文字列比較です。`YYYY` と `YYYY-MM-DD` が混在すると、意図した新旧比較になりません。
-- このステージは全行を対象にしますが、`flag=True` の行を `False` に戻すことはありません。
-
-#### 5.3.9 `mark_remaining_live_versions()` — 残存ライブ版
-
-```mermaid
-flowchart TD
-    A["未フラグの行"] --> B["title_group + ARTIST でグループ化"]
-    B --> C{"グループの行数 >= 2?"}
-    C -->|いいえ| Z["何もしない"]
-    C -->|はい| D["is_live == 1 の行を抽出"]
-    D --> E{"一致行がグループ全行?"}
-    E -->|いいえ| F["一致行をすべて flag=True"]
-    E -->|はい| G["先頭以外を flag=True"]
-```
-
-- グループキー: `title_group` + `ARTIST`
-- 条件: `is_live == 1`（アルバム名が `come along` または `live` を含む）
-- 一部一致なら一致行をすべて除外。
-- 全曲一致なら先頭1曲を残し、残りを除外。
-
-実データでは2曲を除外しました。
-
-- `paper doll ~ this could be the night`（アルバム `come along`）
-- `ついておいでよ (follow me along) ~蛍の光`（アルバム `come along`）
-
-注意点:
-
-- タイトルではなくアルバム由来の `is_live` を使います。
-- グループ内に別の未フラグ曲が1曲でもあれば、ライブ版は除外されます。その曲が同じ曲の別バージョンとは限りません（`title_group` の限界）。
-- 全曲一致時に残すのは、前ステージまでの並び順の先頭です。`mark_duplicate_trans_titles` の並び（`trans_title`、`flag`、`is_remaster`、`is_live`、`DATE`）に依存します。
+- `flag` が `is_remaster` より優先されます。すでに除外済みのリマスター版は復活しません。
+- パート表記は `simplify_title()` で保護されるため、`song (part 1)` と `song (part 2)` は `trans_title` が異なり、このステージで重複とみなされません。
+- `DATE` の比較には `date_key` を使います。
+- `TITLE` が空の行は判定対象外です。
 
 ### 5.4 残す・除外するのまとめ
 
 | ルール | グループキー | 残すもの | 除外するもの |
 |---|---|---|---|
-| 完全一致重複 | `TITLE`, `ARTIST` | 非ライブ → 新しい `DATE` → 入力順の先頭 | それ以外の重複 |
-| インストゥルメンタル | `title_group` | 一致しない行。全行一致なら全曲 | 一致する行（全行一致を除く） |
-| ライブ版 | `title_group`, `ARTIST` | 一致しない行。全行一致なら先頭1曲 | 一致する行（全行一致なら先頭以外） |
-| 別バージョン | `title_group`, `ARTIST` | 一致しない行。全行一致なら先頭1曲 | 一致する行（全行一致なら先頭以外） |
-| 変換後タイトル重複 | `trans_title`, `ARTIST` | 未フラグ → リマスター → 非ライブ → 新しい `DATE` の先頭 | それ以外の重複 |
-| 残存ライブ版 | `title_group`, `ARTIST` | 非ライブの行。全行ライブなら先頭1曲 | ライブの行（全行ライブなら先頭以外） |
+| ドラマCD | なし | `ARTIST` がドラマCDでない行、`TITLE` が空の行 | `ARTIST` がドラマCDで `TITLE` が空でない行 |
+| 完全一致重複 | `TITLE`, `ARTIST` | リマスター → 非ライブ → 新しい `date_key` → 入力順の先頭 | それ以外の重複（`TITLE` が空の行は対象外） |
+| インストゥルメンタル | `title_group`, `ARTIST` | 通常版があれば通常版。なければインストゥルメンタル以外の上位カテゴリ | 下位カテゴリの行（通常版がいればバージョン系すべて） |
+| 別バージョン | `title_group`, `ARTIST` | 通常版があれば通常版。なければ別バージョンの先頭1曲 | 別バージョン（通常版がいれば通常版以外、いなければ先頭以外） |
+| ライブ版（タイトル・アルバム） | `title_group`, `ARTIST` | 通常版があれば通常版。なければライブ版の先頭1曲 | ライブ版（通常版がいれば通常版以外、いなければ先頭以外） |
+| 変換後タイトル重複 | `trans_title`, `ARTIST` | 未フラグ → リマスター → 非ライブ → 新しい `date_key` の先頭 | それ以外の重複（`TITLE` が空の行は対象外） |
 
-### 5.5 実データでの除外内訳
+### 5.5 実データでの除外内訳（旧実装時点・未再集計）
 
-```mermaid
-pie showData
-    title 実データ 307曲の初回除外内訳
-    "完全一致重複" : 124
-    "インストゥルメンタル" : 38
-    "ライブ版" : 70
-    "別バージョン" : 40
-    "変換後タイトル重複" : 33
-    "残存ライブ版" : 2
-    "ドラマCD" : 0
-```
+次の数値は旧実装（`8a2dfc1` に A-1 / A-5 を適用した状態）の実データ集計です。A-2〜C-6 の適用後は実データで再集計していません。並列評価へ移行したため、旧ステージ別の「新規除外」は現行の挙動とは対応しません。
 
-| ステージ | 新規除外 | 累計除外 |
+| 旧ステージ | 新規除外（旧実装） | 累計除外（旧実装） |
 |---|---:|---:|
 | `mark_initial_flags` | 0 | 0 |
 | `mark_duplicate_titles` | 124 | 124 |
@@ -604,16 +514,13 @@ pie showData
 | `mark_duplicate_trans_titles` | 33 | 305 |
 | `mark_remaining_live_versions` | 2 | 307 |
 
-### 5.6 最終的に残った曲
+旧実装では586曲中307曲を除外し、279曲を残しました。現行実装での件数は再集計が必要です。
 
-- 残存: 279曲
-- `is_live=1` の残存: 13曲
-- タイトルに `live` を含む残存: 24曲
-- インストゥルメンタル表記の残存: 2曲
-- 別バージョン表記の残存: 15曲
-- リマスター表記の残存: 21曲
+### 5.6 最終的に残る曲の考え方
 
-ルールは「競合する未フラグ曲がいる場合」だけ発動するため、**その曲種しか存在しない場合は残ります**。たとえば、ある曲にライブ版しかなく、同じ `title_group` に通常版がなければ、ライブ版は残ります。これは意図的な挙動と考えられますが、`title_group` が別曲を巻き込んでいる場合は意図しない残存・除外につながります。
+- 通常版がグループに1曲でも残っていれば、通常版はすべて残り、バージョン系は除外されます。
+- 通常版がないグループでは、最も優先度の高いカテゴリから1曲だけ残ります。ライブ版・別バージョン・インストゥルメンタルしかない曲でも、グループに1曲しかなければその1曲が残ります。
+- `TITLE` が空の行や読み取りに失敗した曲は、重複判定の対象外としてそのまま残ります。
 
 ---
 
@@ -623,15 +530,23 @@ pie showData
 
 `write_report()` は `output/<プレイリスト名>.tsv` を出力します。
 
-- 列の順序: `TITLE`、`ARTIST`、`ALBUM`、`flag`、`trans_title`、`title_group`、その他のタグ、内部列（`path`、`is_live`、`group_pattern`、`is_remaster`）
-- 並び順: `title_group` 昇順、`flag` 昇順（同じグループ内では残す曲が先）
-- `flag` は `True` / `False` の文字列として出力
-- DataFrame の index も列として出力されるため、先頭に**名前のない列**が付きます。読み戻すと `Unnamed: 0` になります。
+列の順序は固定的です（B-5）。
 
-実データのヘッダー先頭:
+1. 固定列（この順）: `TITLE`、`ARTIST`、`ALBUM`、`DATE`、`flag`、`trans_title`、`base_title`、`title_group`
+2. その他のタグ列: 列名の昇順。固定列・内部列と重複する列は含めない
+3. 内部列（この順）: `path`、`is_live`、`is_remaster`
+
+- 名前のない index 列は出力しません。
+- `date_key` は比較専用の内部列なので出力しません。
+- `group_pattern` 列はありません（`base_title` に置き換わりました）。
+- `flag` は `True` / `False` の文字列として出力されます。
+- 行の並び順: `title_group` 昇順、`flag` 昇順（同じグループ内では残す曲が先）。並び替えは安定ソートです。
+- エンコーディングは UTF-8（BOM なし）です。
+
+ヘッダー例:
 
 ```text
-	TITLE	ARTIST	ALBUM	flag	trans_title	title_group	DATE	...
+TITLE	ARTIST	ALBUM	DATE	flag	trans_title	base_title	title_group	GENRE	TRACKNUMBER	path	is_live	is_remaster
 ```
 
 ### 6.2 新しいプレイリスト
@@ -640,42 +555,58 @@ pie showData
 
 - `df.sort_index()` で**入力時の順序**に戻してから書き込みます。
 - 出力は `path` のみを1行1パスで並べたテキストで、各行は `\n` で終わります。
-- ヘッダーはなく、パスのクォートも行いません。
+- ヘッダーはなく、パスのクォートも行いません（`playlist-mover` と同じ1行1パス扱い）。
+- 出力は常に UTF-8（BOM 付き、`utf-8-sig`）です（C-5）。入力の BOM 有無にはよりません。
 - 出力順はレポートの `title_group` 順ではなく、元のプレイリスト順です。
+- `--dry-run` ではこの書き込みを行わず、元のプレイリストを変更しません。
 
 ### 6.3 元プレイリストの退避
 
-`archive_playlist()` は `shutil.move()` で `OLD_<名前>` に移動します。
+`archive_playlist()` は、元のプレイリストを同じディレクトリの次の名前へ移動します（C-3）。
 
-- `OLD_` が既に存在する場合の挙動は OS に依存します。Windows では `FileExistsError` になり得ます。
-- 同じプレイリストに対して2回実行すると、2回目の退避で失敗する可能性があります。
+```text
+OLD_<名前>_<YYYYMMDD-HHMMSS><拡張子>
+```
 
-### 6.4 保存の順序
+- 例: `test.m3u8` → `OLD_test_20261227-153000.m3u8`
+- 日時はローカル時刻です。
+- 同じ秒に再実行して同名が既に存在する場合は、`OLD_test_20261227-153000-2.m3u8`、`-3` … と連番を付けます。既存ファイルは上書きしません。
+
+### 6.4 保存の順序と一時ファイル
+
+`save_results()` は次の順に保存します（C-3）。
 
 ```mermaid
 flowchart TD
-    A["save_results"] --> B["write_report<br/>output/名前.tsv"]
-    B --> C["archive_playlist<br/>元ファイルを OLD_ へ移動"]
-    C --> D["write_playlist<br/>flag=False の path を書き込み"]
+    A["save_results"] --> B["レポート TSV を一時ファイルに書き出す"]
+    B --> C["新しいプレイリストを一時ファイルに書き出す"]
+    C --> D["元プレイリストを OLD_ 名へ移動"]
+    D --> E["一時ファイルを正式な場所へ移動<br/>レポート → output/名前.tsv<br/>プレイリスト → 元のパス"]
 ```
 
-- レポート作成 → 元ファイル退避 → 新プレイリスト書き込み、の順です。
-- トランザクションではありません。途中で失敗すると、レポートだけ更新された、元ファイルだけ退避された、といった中間状態になり得ます。
-- 元ファイルは `OLD_` に残るため、新プレイリストの書き込みに失敗しても復旧は可能です。
+- 一時ファイルは最終保存先と同じディレクトリに作り、`Path.replace()`（内部は `os.replace()`）で正式な場所へ移動します。
+- 1・2 の段階（一時ファイルへの書き出し）で失敗した場合は、元のプレイリストは変更せず、残っている一時ファイルを片付けます。
+- 3 の後（4 の段階）で失敗した場合は、元のプレイリストは `OLD_` に残っているため復旧できます。完全なトランザクションではありませんが、元ファイルが失われることはありません。
+- 失敗時は残っている一時ファイルを片付けます。
+- `--dry-run` では `write_report()` だけを実行し、一時ファイル経由の保存・退避・新しいプレイリストの書き込みは行いません。
 
-### 6.5 パスの扱い
+### 6.5 入力の文字コードとパスの扱い
 
-- 入力パスが相対なら、プレイリストのディレクトリを基準に `resolve(strict=True)` します。存在しないファイルはエラーになります。
+- プレイリストは UTF-8（BOM 可）として読み込みます。`UnicodeDecodeError` になったら CP932 で読み直します（C-4）。
+- タグを読めない行（http(s) URL、存在しないファイル、壊れたファイル、権限エラー、Unix で読んだ Windows のドライブパスなど）は、警告を出してその行をそのまま新しいプレイリストに残します（C-2）。
+- Windows のパス（`E:\...`）を Unix で読む場合のパス変換は対象外で、読めない行として扱います。
+- 入力パスが相対なら、プレイリストのディレクトリを基準に `resolve(strict=True)` します。存在しないファイルは読み取りエラーになります。
 - 出力パスは、通常はプレイリストのディレクトリからの相対パスです。
-- `relpath()` が `ValueError` を出す場合（Windows で異なるドライブなど）だけ、絶対パスを記録します。
-- Unix では異なるマウント間でも `relpath()` が例外を出さないため、通常は相対パスのままです。
+- `relpath()` が `ValueError` を出す場合（Windows で異なるドライブなど）だけ、絶対パスを記録します。Unix では異なるマウント間でも `relpath()` が例外を出さないため、通常は相対パスのままです。
 - パス計算は `playlist.path_for_playlist()` に共通化し、`metadata.read_track()` と `playlist-mover` の両方で使います。
 
 ---
 
-## 7. 実データでの結果
+## 7. 実データでの結果（旧実装時点の参考値）
 
-### 7.1 基本集計
+この節の数値は、旧実装（`8a2dfc1` に A-1 / A-5 を適用した状態）で `test.m3u8` を集計した記録です。A-2〜C-6 を適用した現行実装では再集計していません。
+
+### 7.1 基本集計（旧実装）
 
 | 項目 | 値 |
 |---|---:|
@@ -690,7 +621,7 @@ flowchart TD
 | 全曲除外されたグループ | 0 |
 | 出力プレイリストの順序 | 入力順と一致 |
 
-### 7.2 タイトルグループのサイズ
+### 7.2 タイトルグループのサイズ（旧実装）
 
 | グループサイズ | グループ数 |
 |---:|---:|
@@ -705,7 +636,7 @@ flowchart TD
 | 9 | 2 |
 | 11 | 1 |
 
-### 7.3 日付の形式
+### 7.3 日付の形式（旧実装）
 
 | 形式 | 件数 |
 |---|---:|
@@ -719,138 +650,44 @@ flowchart TD
 - Ubuntu CI で lint、型チェック、テスト、セキュリティ検査が成功
 - A-1 / A-5 の修正前後で、実プレイリストの最終結果（除外307曲・残存279曲）が一致
 - A-5 の修正により、`ALTERNATE_VERSION_PATTERN` の誤一致9種類（`every night`、`forever mine`、`joy to the world` など）が解消
+- A-2〜C-6 の適用後は、実データでの件数を再集計していない
 
 ---
 
-## 8. レビュー対象
+## 8. 見直し項目の決定と現状
 
-以下は「現状の挙動」から見えた確認候補です。優先度は、実データへの影響と修正のしやすさで暫定分類しています。
-A-1 と A-5 は修正済みで、残る項目が検討対象です。
+各項目の詳細な仕様は [docs/logic-decisions.md](logic-decisions.md) を参照してください。A-1 と A-5 は以前に対応済みで、残る項目もすべて実装しました。
 
-### 8.1 優先度A: 判定結果に直接影響し得る
+### 8.1 優先度A: 判定結果に直接影響する項目
 
-#### A-1. ドラマCD判定が実質無効（修正済み）
-
-- 原因: `normalize_text()` の小文字化と、`mark_initial_flags()` の `"ドラマCD"` 定数の不一致。
-- 修正: `DRAMA_CD_ARTIST = normalize_text("ドラマCD")` を導入し、正規化後の `ARTIST`（`ドラマcd`）と比較する。
-- テスト: `test_mark_initial_flags_flags_drama_cds` を正規化後の入力に変更し、`test_deduplicate_flags_drama_cd_tracks` でパイプライン全体を通した除外を検証する。
-- 実データへの影響: ドラマCDが存在しないため、除外0件のまま。
-
-#### A-2. インストゥルメンタル判定がアーティストを無視
-
-- 原因: `mark_instrumentals()` のグループキーが `title_group` のみ。
-- 影響: 別アーティストのボーカル版を理由に、カラオケ版が除外され得る。
-- 実例: `reborn` グループ（山下達郎とセリ）。
-- 確認: カラオケ・インストゥルメンタルはアーティストをまたいで除外すべきか。
-
-#### A-3. 全曲一致時の扱いがルールごとに不統一
-
-- インストゥルメンタル: 全曲一致なら全曲残す。
-- ライブ版・別バージョン: 全曲一致なら先頭1曲残す。
-- 影響: カラオケしかない曲は全曲残り、ライブしかない曲は1曲だけ残る。
-- 確認: どちらに統一するか。あるいは「通常版が存在しない場合は残す」という共通仕様にするか。
-
-#### A-4. タイトルグループが推移的でない
-
-- 原因: 直前の1行との接頭辞比較のみ。
-- 影響: 同じ接頭辞の曲が分割されたり、別曲が同じグループになったりする。
-- 実例:
-  - 分割: `you` と `youbetterrun`、`angel` と `angelswehaveheardonhigh`
-  - 併合: `wind` と `windylady`、`you` と `youbelongtome`、`angel` と `angelofthelight`
-- 確認: グループを「共通接頭辞のクラスタ」にするか、類似度（編集距離・トークン）にするか、あるいは曲ごとの明示的な関連付けにするか。
-
-#### A-5. 正規表現が部分一致する（修正済み）
-
-- 原因: `wo`、`ver`、`tv`、`mix`、`live`、`inst`、`without` などに単語境界がない。
-- 修正:
-  - `_token()` を追加し、ASCII トークンの前後が ASCII 英数字でないことを要求する。
-  - `_token()` は ASCII トークンにだけ適用し、`ヴァージョン`、`バージョン`、`カラオケ`、`ライブ` などの日本語トークンには適用しない（`1982ヴァージョン` のような表記を維持するため）。
-  - `remastered`、`edited`、`singles`、`remixes`、`recordings` などの活用形を明示的に許可する。
-  - `without` / `backing` は VBS と同じく `without vocals` / `backing track` に限定する。
-- 検証: `every night`、`forever mine`、`never grow old`、`overture`、`joy to the world`、`please let me wonder`、`secret lover` など9種類の誤一致が消えた。
-- 実データへの影響: 誤一致した曲に競合曲がいなかったため、除外307曲・残存279曲は変わらない。
-- 残る論点: `single`、`another`、`style`、`mode` は曲名の一部としても現れ得る。境界だけでは防げないため、必要ならバージョン表記の位置（括弧内など）で絞る。
+| ID | 項目 | 現状 |
+|---|---|---|
+| A-1 | ドラマCD判定が実質無効 | `DRAMA_CD_ARTIST = normalize_text("ドラマCD")` で正規化後の値と比較するよう修正済み |
+| A-2 | インストゥルメンタル判定がアーティストを無視 | 並列評価のグループキーを `title_group` + `ARTIST` に統一 |
+| A-3 | 全曲一致時の扱いがルールごとに不統一 | 並列評価に統合し、通常版がなければ最上位カテゴリの先頭1曲を残すよう統一 |
+| A-4 | タイトルグループが推移的でない | ベースタイトルの完全一致によるグループ化に変更（`base_title`、`group_pattern` は廃止） |
+| A-5 | 正規表現が部分一致する | `_token()` による ASCII トークン境界を導入済み |
 
 ### 8.2 優先度B: 判定の一貫性・説明可能性
 
-#### B-1. `DATE` が文字列で比較される
-
-- `YYYY` と `YYYY-MM-DD` が混在（322件 / 264件）。
-- 文字列の降順では `2021-01-01` が `2021` より新しく扱われる。
-- 同年の年のみ表記が、実際の日付より古く扱われる可能性がある。
-- `DATE` は完全一致重複、タイトルグループ、ライブ版・別バージョンの先頭選択、変換後タイトル重複、残存ライブ版のすべてに影響する。
-- 確認: 年のみの値をどう解釈するか（1月1日、12月31日、不明として最後、など）。
-
-#### B-2. 完全一致重複だけリマスター優先を持たない
-
-- `mark_duplicate_titles()` は `is_remaster` ができる前に実行される。
-- `TITLE` が完全一致する場合は、リマスターより新しい通常版が優先され得る。
-- `mark_duplicate_trans_titles()` ではリマスターが優先される。
-- 実データでは完全一致グループにリマスター差がなかったため未発現。
-- 確認: リマスター優先を全ステージで統一するか。
-
-#### B-3. `simplify_title()` が情報を落としすぎる可能性
-
-- 括弧・角括弧・波括弧・ハイフン対・チルダ対の内容をすべて除去。
-- `Part 1` / `Part 2` や副題も消える。
-- 入れ子の括弧、ASCII 以外のダッシュ、`!` や `&` などの記号は未対応。
-- 実データでは `first luck`、`paper doll`、`mighty smile` などが統合されている。これらが同一曲なら意図どおりだが、別曲なら誤り。
-- 確認: どの副題を「バージョン表記」とみなし、どれを曲名の一部として残すか。
-
-#### B-4. ルールの適用順と「未フラグ行だけを見る」挙動
-
-- 先に除外された曲は、後続ルールの比較対象になりません。
-- 例えば、通常版が先に別ルールで除外されると、ライブ版が「グループに1曲しかいない」とみなされて残ることがあります。
-- `mark_duplicate_trans_titles()` は `flag` を最優先するため、すでに除外されたリマスター版は復活しません。
-- 確認: ルールを並列に評価して最後に優先順位で決めるか、現在の逐次適用を維持するか。
-
-#### B-5. 出力契約がデバッグ寄り
-
-- レポートに名前のない index 列が付く。
-- 内部列（`is_live`、`group_pattern`、`is_remaster`）が公開される。
-- タグ列の順序は最初の曲のタグ順に依存する。
-- 確認: レポートを安定した公開スキーマにするか、デバッグ用と割り切るか。
+| ID | 項目 | 現状 |
+|---|---|---|
+| B-1 | `DATE` が文字列で比較される | `date_key`（`YYYY-MM-DD`）に正規化して比較 |
+| B-2 | 完全一致重複だけリマスター優先を持たない | `mark_remastered` を前倒しし、`is_remaster` 降順 → `is_live` 昇順 → `date_key` 降順に統一 |
+| B-3 | `simplify_title()` が情報を落としすぎる可能性 | パート表記 `(part 1)`・`[part ii]`・`(#1)` などの括弧を残すよう変更 |
+| B-4 | ルールの適用順と「未フラグ行だけを見る」挙動 | `mark_version_duplicates` でグループごとに並列評価。ドラマCD・完全一致重複で除外済みの行は評価対象外 |
+| B-5 | 出力契約がデバッグ寄り | 固定列・その他タグ列（昇順）・内部列の順に出力。index 列なし、`date_key`・`group_pattern` は出力しない |
 
 ### 8.3 優先度C: 堅牢性・運用
 
-#### C-1. タグ欠損・タグ名の大文字小文字
-
-- `TITLE` / `ARTIST` / `ALBUM` / `DATE` を大文字のキーで期待。
-- タグ名が小文字・別名だと、必須列が NaN になり、`ARTIST` と `ALBUM` の両方が欠損すると行ごと落ちる。
-- `TITLE` だけ欠損すると `trans_title` が空になり、グループ化に影響する。
-- 確認: タグ名の正規化・エイリアス対応を行うか。
-
-#### C-2. 1ファイルのエラーで全体が止まる
-
-- 存在しないファイル、壊れたタグ、権限エラーなどで処理全体が中断。
-- 部分的なレポートも作られない。
-- 確認: エラー曲を記録して続行するか、現状のフェイルファストを維持するか。
-
-#### C-3. `OLD_` の衝突と非トランザクション
-
-- `OLD_` が既にあると、Windows では退避に失敗し得る。
-- レポート更新後に退避が失敗すると、レポートだけ新しい状態になる。
-- 確認: 上書き・タイムスタンプ付与・事前チェックのどれにするか。
-
-#### C-4. 入力形式の前提
-
-- UTF-8 BOM 前提。CP932 は非対応。
-- URL エントリ（`http://...`）はローカルパスとして扱われ、失敗する。
-- Windows の `E:\...` パスを Unix で読むと、バックスラッシュがパス区切りにならず失敗する。
-- 行頭 `#` のファイルパスはコメントとして無視される。
-- 確認: 対応する入力形式をどこまで広げるか。
-
-#### C-5. 出力のエンコーディング・クォート
-
-- 出力は UTF-8 BOM なし。元が BOM 付きでも BOM は失われる。
-- pandas の CSV クォートにより、パスに引用符やタブが含まれるとクォートされる可能性がある。
-- 確認: M3U8 の読み手が BOM やクォートをどう扱うか。
-
-#### C-6. dry-run がない
-
-- `run()` は必ずレポート出力・退避・新プレイリスト書き込みまで行う。
-- 判定だけ確認してから適用することができない。
-- 確認: `--dry-run` や `--report-only` を設けるか。
+| ID | 項目 | 現状 |
+|---|---|---|
+| C-1 | タグ欠損・タグ名の大文字小文字 | タグキーを大文字化し、欠損行も残す。`TITLE` が空の行は単独グループで常に残す |
+| C-2 | 1ファイルのエラーで全体が止まる | `metadata.read_tracks()` で例外を捕捉し、空タグの `Track` として続行。警告と件数を標準エラーへ表示 |
+| C-3 | `OLD_` の衝突と非トランザクション | タイムスタンプ付きの `OLD_` 名（衝突時は連番）に変更し、一時ファイル経由で保存 |
+| C-4 | 入力形式の前提 | UTF-8 で読めない場合は CP932 にフォールバック。読めない行は C-2 と同様に空タグで残す |
+| C-5 | 出力のエンコーディング・クォート | 新しいプレイリストは常に UTF-8 BOM 付き。パスのクォートは行わない |
+| C-6 | dry-run がない | `--dry-run` を追加。レポート TSV の出力だけを行い、退避とプレイリスト書き換えを行わない |
 
 ---
 
@@ -860,7 +697,10 @@ A-1 と A-5 は修正済みで、残る項目が検討対象です。
 |---|---|
 | 完全一致重複 | 正規化後の `TITLE` と `ARTIST` が一致する重複 |
 | 変換後タイトル重複 | `simplify_title()` 後の `trans_title` と `ARTIST` が一致する重複 |
-| タイトルグループ | `trans_title` の接頭辞関係でまとめたグループ |
+| ベースタイトル | 末尾のバージョン表記・年号を除いた、タイトルグループ用のキー（`base_title`） |
+| タイトルグループ | ベースタイトルが完全一致する行の集まり（`title_group`） |
+| 通常版 | インストゥルメンタル・別バージョン・ライブ版のいずれにも該当しない曲 |
+| バージョン系 | インストゥルメンタル・別バージョン・ライブ版の総称 |
 | ライブ版（タイトル） | `TITLE` に `live` または `ライブ` を含む曲 |
 | ライブ版（アルバム） | `ALBUM` に `come along` または `live` を含む曲（`is_live=1`） |
 | 別バージョン | `ALTERNATE_VERSION_PATTERN` に一致する曲 |
@@ -882,23 +722,20 @@ ASCII のトークンには `_token()` により `(?<![a-z0-9_])…(?![a-z0-9_])
 | `INSTRUMENTAL_PATTERN` | `instrumentals?`, `without vocals?`, `backing track`, `karaoke`, `inst`, `off vocal`, `vocalless`, `カラオケ`, `ヴォーカルレス` | `TITLE` |
 | `ALTERNATE_VERSION_PATTERN` | `tv`, `short`, `singles?`, `remix(?:es)?`, `mix(?:es)?`, `wo`, `edit(?:ed)?`, `ver`, `style`, `another`, `versions?`, `recordings?`, `reprise`, `mode`, `ヴァージョン`, `バージョン` | `TITLE` |
 | `REMASTER_PATTERN` | `remaster(?:ed)?`, `aufwachen` | `TITLE` |
+| `_TRAILING_VERSION`（`base_title` 用） | 上記に `size` を加えた語、`size`、末尾の4桁年号（`19xx` / `20xx`） | `TITLE` の末尾 |
 
 ### 10.2 パイプライン擬似コード
 
 ```python
 def deduplicate(tracks):
     df = build_dataframe(tracks)
-    df = normalize_tracks(df)
+    df = normalize_tracks(df)  # 正規化、date_key、trans_title、base_title
     df = add_title_groups(df)
     df = mark_initial_flags(df)
-    df = mark_duplicate_titles(df)
-    df = df.sort_values(["title_group", "DATE"], ascending=[True, False])
-    df = mark_instrumentals(df)
-    df = mark_live_versions(df)
-    df = mark_alternate_versions(df)
     df = mark_remastered(df)
-    df = mark_duplicate_trans_titles(df)
-    return mark_remaining_live_versions(df)
+    df = mark_duplicate_titles(df)
+    df = mark_version_duplicates(df)
+    return mark_duplicate_trans_titles(df)
 ```
 
 ### 10.3 実データ集計の条件
@@ -906,5 +743,6 @@ def deduplicate(tracks):
 - 入力: `test.m3u8`（586曲、UTF-8 BOM、CRLF）
 - 音楽ファイル: `E:\SynologyDrive\music` 配下
 - Python 3.12、pandas 3.1.1、pytaglib、numpy、tqdm
-- 集計は `processing.py` の各ステージを順に適用し、ステージごとの `flag` の差分を数えたもの
+- 旧実装の集計は `processing.py` の各ステージを順に適用し、ステージごとの `flag` の差分を数えたもの
 - 「新規除外」は、そのステージで初めて `flag=True` になった曲数
+- A-2〜C-6 の適用後の数値は未再集計

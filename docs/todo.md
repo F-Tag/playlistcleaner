@@ -1,6 +1,6 @@
 # TODO
 
-最終更新: 2026-12-27
+最終更新: 2026-12-28
 
 作業の区切りごとに状態を更新し、コミットと push を行う。
 
@@ -9,9 +9,16 @@
 - 作業方針書は実装中の判断のよりどころとして使い、実装が終わったら削除する。
 - 使い方・仕様・設計の要点など後から参照する内容は、実装完了時に `README.md` や参照用のドキュメント（`docs/` 配下）にまとめる。
 
-## 進行中: docs/logic-decisions.md の実装
+## 進行中
 
-実装後に対応する `docs/logic.md` とテストも更新する。作業方針は `docs/work-policy-logic-decisions.md` を参照（完了時に削除）。
+（なし）
+
+## 完了
+
+- [x] M3U8 移動スクリプト（playlist-mover）の実装（共通関数の切り出し、移動処理、CLI、テスト、README 更新、方針書の削除）
+- [x] 重複判定ロジックの仕様決定（`docs/logic-decisions.md`、A-2〜C-6）
+- [x] `docs/logic-decisions.md` を決定事項中心に再構成し推敲する
+- [x] `docs/logic-decisions.md` の実装（A-2〜C-6）
 
 ### タイトルグループ・判定
 
@@ -38,11 +45,6 @@
 
 ### ドキュメント
 
-- [ ] 実装後に `docs/logic.md` を `docs/logic-decisions.md` の仕様に合わせて更新する
-- [ ] `README.md` の使い方と構成を、追加・変更したコマンドやオプション（`--dry-run` など）に合わせて更新する
-
-## 完了
-
-- [x] M3U8 移動スクリプト（playlist-mover）の実装（共通関数の切り出し、移動処理、CLI、テスト、README 更新、方針書の削除）
-- [x] 重複判定ロジックの仕様決定（`docs/logic-decisions.md`、A-2〜C-6）
-- [x] `docs/logic-decisions.md` を決定事項中心に再構成し推敲する
+- [x] 実装後に `docs/logic.md` を `docs/logic-decisions.md` の仕様に合わせて更新する
+- [x] `README.md` の使い方と構成を、追加・変更したコマンドやオプション（`--dry-run` など）に合わせて更新する
+- [x] 作業方針書 `docs/work-policy-logic-decisions.md` を削除する

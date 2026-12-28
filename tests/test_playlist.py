@@ -149,7 +149,7 @@ def test_write_report_creates_sorted_tsv(tmp_path: Path) -> None:
     )
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def _fixed_now(monkeypatch: pytest.MonkeyPatch) -> None:
     timestamp = datetime(2026, 12, 27, 15, 30, 0)
 
@@ -159,6 +159,11 @@ def _fixed_now(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(playlist_module, "_now", fake_now)
 
 
+def test_now_returns_a_datetime() -> None:
+    assert isinstance(playlist_module._now(), datetime)
+
+
+@pytest.mark.usefixtures("_fixed_now")
 def test_archive_playlist_moves_file_to_timestamped_old_name(tmp_path: Path) -> None:
     playlist = tmp_path / "list.m3u8"
     playlist.write_text("content", encoding="utf-8")
@@ -170,6 +175,7 @@ def test_archive_playlist_moves_file_to_timestamped_old_name(tmp_path: Path) -> 
     assert archived.read_text(encoding="utf-8") == "content"
 
 
+@pytest.mark.usefixtures("_fixed_now")
 def test_archive_playlist_adds_number_when_timestamped_name_exists(
     tmp_path: Path,
 ) -> None:
@@ -206,6 +212,7 @@ def test_write_playlist_writes_unflagged_paths_in_original_order_with_bom(
     ]
 
 
+@pytest.mark.usefixtures("_fixed_now")
 def test_save_results_writes_report_archives_and_replaces_playlist(
     tmp_path: Path,
 ) -> None:
@@ -223,6 +230,7 @@ def test_save_results_writes_report_archives_and_replaces_playlist(
     assert leftovers == []
 
 
+@pytest.mark.usefixtures("_fixed_now")
 def test_save_results_uses_default_output_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -296,6 +304,7 @@ def test_save_results_keeps_original_when_archive_fails(
     assert [path for path in tmp_path.rglob("*") if path.suffix == ".tmp"] == []
 
 
+@pytest.mark.usefixtures("_fixed_now")
 def test_save_results_keeps_archived_original_when_replacing_playlist_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

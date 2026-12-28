@@ -27,10 +27,21 @@ uv run playlistcleaner path/to/playlist.m3u8
 uv run python -m playlistcleaner path/to/playlist.m3u8
 ```
 
-- `output/<プレイリスト名>.tsv` に判定結果を出力します。
-- 元のプレイリストは `OLD_<プレイリスト名>` にリネームされます。
-- 重複と判定されなかった曲だけを含む新しいプレイリストを生成します。
+判定結果だけを確認したい場合は、`--dry-run` を付けます。
+
+```sh
+uv run playlistcleaner path/to/playlist.m3u8 --dry-run
+```
+
+- `output/<プレイリスト名>.tsv` に判定結果を出力します。`--dry-run` でも出力します。
+- 元のプレイリストは `OLD_<プレイリスト名>_<YYYYMMDD-HHMMSS>.m3u8` に退避されます（例: `OLD_list_20261227-153000.m3u8`）。同じ名前が既にある場合は `-2`、`-3` … と連番を付けます。
+- 重複と判定されなかった曲だけを含む新しいプレイリストを生成します。出力は常に UTF-8（BOM 付き）です。
+- `--dry-run` ではレポート TSV の出力だけを行い、元のプレイリストの退避と新しいプレイリストの書き込みは行いません。
+- 入力プレイリストは UTF-8（BOM 可）として読み込みます。UTF-8 として読めない場合は CP932 で読み直します。
+- タグを読み取れない曲は、標準エラー出力に `警告: <曲のパス>: <エラー内容>` を出して空のタグのまま続行し、最後に `読み取りエラー: <件数> 件` を表示します。読み取れなかった曲と `TITLE` のない曲は重複判定の対象外として残します。
+- 判定結果 TSV は、固定列（`TITLE`、`ARTIST`、`ALBUM`、`DATE`、`flag`、`trans_title`、`base_title`、`title_group`）、その他のタグ列（列名の昇順）、内部列（`path`、`is_live`、`is_remaster`）の順で出力します。index 列は含みません。
 - 相対パスを計算できない場合（Windows でプレイリストと音楽が異なるドライブにある場合など）は、絶対パスで記録します。
+- 判定の詳しい仕様は [docs/logic.md](docs/logic.md) を参照してください。
 
 ## M3U8 プレイリストの移動
 
@@ -58,6 +69,7 @@ uv run playlist-mover path/to/source path/to/destination
 │       ├── __init__.py
 │       ├── __main__.py
 │       ├── cli.py            # CLI エントリポイント
+│       ├── console.py        # 標準出力・標準エラーのエンコーディング設定
 │       ├── metadata.py       # 音声ファイルのタグ読み取り
 │       ├── models.py         # データモデル
 │       ├── mover.py          # M3U8 プレイリストの移動とパス書き換え
@@ -65,6 +77,9 @@ uv run playlist-mover path/to/source path/to/destination
 │       ├── normalization.py  # 表記ゆれの正規化
 │       ├── playlist.py       # M3U8 入出力・レポート出力
 │       └── processing.py     # 重複判定パイプライン
+├── docs/
+│   ├── logic.md              # 重複判定ロジックの現状
+│   └── logic-decisions.md    # 判定ロジックの仕様決定と理由
 ├── tests/
 ├── .pre-commit-config.yaml
 ├── pyproject.toml

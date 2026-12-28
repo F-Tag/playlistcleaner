@@ -66,6 +66,15 @@ def test_build_dataframe_adds_required_columns_and_keeps_untagged_rows() -> None
     assert df["DATE"].isna().tolist() == [False, True, True]
 
 
+def test_build_dataframe_adds_missing_required_columns_for_untagged_only_tracks() -> (
+    None
+):
+    df = build_dataframe([Track(path="untagged.mp3", tags={})])
+
+    assert df["path"].tolist() == ["untagged.mp3"]
+    assert df[["TITLE", "ARTIST", "ALBUM", "DATE"]].isna().all().all()
+
+
 def test_build_dataframe_handles_an_empty_playlist() -> None:
     df = build_dataframe([])
 
