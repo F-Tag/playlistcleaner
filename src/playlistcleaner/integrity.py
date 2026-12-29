@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import tempfile
 from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -40,6 +41,7 @@ DEFAULT_EXTENSIONS = (
     ".wav",
 )
 DEFAULT_OUTPUT_DIR = Path("output") / "corrupted"
+ESTIMATED_DURATION_FORMATS = frozenset({"aac", "loas"})
 
 
 class IntegrityError(ValueError):
@@ -261,6 +263,7 @@ def _expected_samples(stream: av.audio.stream.AudioStream) -> int | None:
 def _check_with_av(path: Path) -> str | None:
     try:
         with av.open(str(path), options={"err_detect": "explode"}) as container:
+            format_name = container.format.name
             streams = container.streams.audio
             if not streams:
                 return "音声ストリームが見つかりません"
@@ -271,7 +274,12 @@ def _check_with_av(path: Path) -> str | None:
                 total_samples += frame.samples
     except (av.FFmpegError, OSError) as error:
         return f"デコードに失敗しました: {error}"
-    if expected_samples is not None and total_samples != expected_samples:
+    verify_sample_count = format_name not in ESTIMATED_DURATION_FORMATS
+    if (
+        verify_sample_count
+        and expected_samples is not None
+        and total_samples != expected_samples
+    ):
         return (
             "読み取れたサンプル数がヘッダーの宣言と一致しません"
             f"（{total_samples}/{expected_samples}）"
@@ -282,12 +290,12 @@ def _check_with_av(path: Path) -> str | None:
 def check_file(path: Path) -> str | None:
     """音声ファイルを検査し、破損していれば理由を、正常なら None を返す。"""
     suffix = path.suffix.lower()
-    if suffix not in SOUNDFILE_EXTENSIONS:
-        return _check_with_av(path)
-
     try:
-        if suffix == ".flac":
-            return _check_with_soundfile(path, _read_flac_streaminfo(path))
+        flac_info = _read_flac_streaminfo(path)
+        if flac_info is not None:
+            return _check_with_soundfile(path, flac_info)
+        if suffix not in SOUNDFILE_EXTENSIONS:
+            return _check_with_av(path)
         container_error: str | None = None
         if suffix == ".wav":
             container_error = _check_riff_container(path)
@@ -336,5 +344,16 @@ def check_directory(
 def write_path_list(output_file: Path, paths: Iterable[Path]) -> None:
     """パス一覧を UTF-8・LF 改行で出力ファイルへ書き出す。"""
     output_file.parent.mkdir(parents=True, exist_ok=True)
-    with output_file.open("w", encoding="utf-8", newline="\n") as file:
-        file.writelines(f"{path}\n" for path in paths)
+    fd, temp_name = tempfile.mkstemp(
+        dir=output_file.parent,
+        prefix=f".{output_file.name}.",
+        suffix=".tmp",
+    )
+    temp_path = Path(temp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as file:
+            file.writelines(f"{path}\n" for path in paths)
+        temp_path.replace(output_file)
+    except BaseException:
+        temp_path.unlink(missing_ok=True)
+        raise

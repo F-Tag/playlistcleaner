@@ -1,9 +1,9 @@
 import argparse
-import io
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from playlistcleaner.console import configure_output_encoding
 from playlistcleaner.integrity import (
     DEFAULT_EXTENSIONS,
     IntegrityError,
@@ -12,13 +12,6 @@ from playlistcleaner.integrity import (
     normalize_extensions,
     write_path_list,
 )
-
-
-def configure_output_encoding() -> None:
-    """標準出力と標準エラーを UTF-8 で書き出せるようにする。"""
-    for stream in (sys.stdout, sys.stderr):
-        if isinstance(stream, io.TextIOWrapper):
-            stream.reconfigure(encoding="utf-8")
 
 
 def parse_extensions(value: str) -> tuple[str, ...]:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import os
+import threading
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,8 +33,8 @@ SAMPLE_RATE = 44100
 FRAME_COUNT = 4410
 
 
-def _stereo_samples() -> NDArray[np.int16]:
-    t = np.arange(FRAME_COUNT, dtype=np.float64) / SAMPLE_RATE
+def _stereo_samples(frame_count: int = FRAME_COUNT) -> NDArray[np.int16]:
+    t = np.arange(frame_count, dtype=np.float64) / SAMPLE_RATE
     tone = (np.sin(2 * np.pi * 440 * t) * 0.4 * 32767).astype(np.int16)
     right = (tone // 2).astype(np.int16)
     return np.column_stack([tone, right])
@@ -44,12 +45,27 @@ def _write_audio(path: Path, *, format_name: str, subtype: str) -> Path:
     return path
 
 
-def _write_m4a(path: Path) -> Path:
-    samples = _stereo_samples()
-    with av.open(str(path), "w") as container:
-        stream = container.add_stream("aac", rate=SAMPLE_RATE)
+def _write_av_audio(
+    path: Path,
+    *,
+    codec: str,
+    format_name: str | None = None,
+    frame_count: int = FRAME_COUNT,
+) -> Path:
+    samples = _stereo_samples(frame_count)
+    if format_name is None:
+        container = av.open(str(path), "w")
+    else:
+        container = av.open(str(path), "w", format=format_name)
+    with container:
+        stream = cast(
+            av.audio.stream.AudioStream,
+            container.add_stream(codec, rate=SAMPLE_RATE),
+        )
         stream.codec_context.layout = "stereo"
         stream.codec_context.sample_rate = SAMPLE_RATE
+        if codec == "alac":
+            stream.codec_context.format = "s16p"
         frame = av.AudioFrame.from_ndarray(
             samples.T.reshape(1, -1),
             format="s16",
@@ -63,6 +79,10 @@ def _write_m4a(path: Path) -> Path:
         for packet in packets:
             container.mux(packet)
     return path
+
+
+def _write_m4a(path: Path) -> Path:
+    return _write_av_audio(path, codec="aac")
 
 
 def _corrupt_md5(source: Path, destination: Path) -> Path:
@@ -104,6 +124,23 @@ def test_check_file_accepts_valid_m4a(tmp_path: Path) -> None:
     assert check_file(path) is None
 
 
+def test_check_file_accepts_valid_alac_m4a(tmp_path: Path) -> None:
+    path = _write_av_audio(tmp_path / "tone.m4a", codec="alac")
+
+    assert check_file(path) is None
+
+
+def test_check_file_detects_truncated_alac_m4a(tmp_path: Path) -> None:
+    path = _write_av_audio(tmp_path / "tone.m4a", codec="alac")
+    truncated = tmp_path / "truncated.m4a"
+    truncated.write_bytes(path.read_bytes()[: path.stat().st_size // 2])
+
+    reason = check_file(truncated)
+
+    assert reason is not None
+    assert reason.startswith("デコードに失敗しました")
+
+
 def test_check_file_detects_truncated_m4a(tmp_path: Path) -> None:
     path = _write_m4a(tmp_path / "tone.m4a")
     truncated = tmp_path / "truncated.m4a"
@@ -113,6 +150,47 @@ def test_check_file_detects_truncated_m4a(tmp_path: Path) -> None:
 
     assert reason is not None
     assert reason.startswith("デコードに失敗しました")
+
+
+@pytest.mark.parametrize("frame_count", [4410, 22050, 44100])
+def test_check_file_accepts_valid_aac(tmp_path: Path, frame_count: int) -> None:
+    path = _write_av_audio(
+        tmp_path / "tone.aac",
+        codec="aac",
+        format_name="adts",
+        frame_count=frame_count,
+    )
+
+    assert check_file(path) is None
+
+
+def test_check_file_detects_truncated_aac(tmp_path: Path) -> None:
+    path = _write_av_audio(
+        tmp_path / "tone.aac",
+        codec="aac",
+        format_name="adts",
+    )
+    truncated = tmp_path / "truncated.aac"
+    truncated.write_bytes(path.read_bytes()[: path.stat().st_size // 2])
+
+    reason = check_file(truncated)
+
+    assert reason is not None
+    assert reason.startswith("デコードに失敗しました")
+
+
+@pytest.mark.parametrize("suffix", [".flac", ".mp3", ".m4a"])
+def test_check_file_detects_flac_md5_mismatch_regardless_of_extension(
+    tmp_path: Path, suffix: str
+) -> None:
+    source = _write_audio(
+        tmp_path / "source.flac",
+        format_name="FLAC",
+        subtype="PCM_16",
+    )
+    corrupted = _corrupt_md5(source, tmp_path / f"corrupted{suffix}")
+
+    assert check_file(corrupted) == "FLAC の MD5 が一致しません"
 
 
 @pytest.mark.parametrize(
@@ -273,8 +351,9 @@ def test_check_file_falls_back_to_decode_for_large_container_sizes(
     assert reason.startswith("デコードに失敗しました")
 
 
-def test_check_file_reports_unreadable_container(tmp_path: Path) -> None:
-    reason = check_file(tmp_path / "missing.wav")
+@pytest.mark.parametrize("suffix", [".wav", ".flac", ".m4a"])
+def test_check_file_reports_unreadable_container(tmp_path: Path, suffix: str) -> None:
+    reason = check_file(tmp_path / f"missing{suffix}")
 
     assert reason is not None
     assert reason.startswith("ファイルを読み込めません")
@@ -386,6 +465,27 @@ def test_check_directory_returns_empty_result_for_no_matching_files(
     assert result.corrupted == ()
 
 
+def test_check_directory_runs_checks_concurrently(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    music = tmp_path / "music"
+    music.mkdir()
+    for name in ("a.flac", "b.flac"):
+        (music / name).write_bytes(b"x")
+    barrier = threading.Barrier(2, timeout=5)
+
+    def fake_check_file(_path: Path) -> str | None:
+        barrier.wait()
+        return None
+
+    monkeypatch.setattr(integrity, "check_file", fake_check_file)
+
+    result = check_directory(music, jobs=2)
+
+    assert result.checked == 2
+    assert result.corrupted == ()
+
+
 def test_check_directory_runs_with_multiple_workers(tmp_path: Path) -> None:
     music = tmp_path / "music"
     nested = music / "nested"
@@ -469,3 +569,20 @@ def test_write_path_list_creates_empty_file_for_no_paths(tmp_path: Path) -> None
     write_path_list(output, [])
 
     assert output.read_bytes() == b""
+
+
+def test_write_path_list_cleans_up_temp_file_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    output = tmp_path / "corrupted.txt"
+
+    def fake_replace(_self: Path, _target: Path) -> Path:
+        message = "replace failed"
+        raise OSError(message)
+
+    monkeypatch.setattr(Path, "replace", fake_replace)
+
+    with pytest.raises(OSError, match="replace failed"):
+        write_path_list(output, [tmp_path / "a.flac"])
+
+    assert list(tmp_path.iterdir()) == []

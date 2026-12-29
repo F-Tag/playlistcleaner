@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import io
-import sys
 from pathlib import Path
 
 import numpy as np
@@ -38,20 +36,6 @@ def _write_valid_wav(path: Path) -> Path:
     samples = np.column_stack([tone, (tone // 2).astype(np.int16)])
     sf.write(path, samples, SAMPLE_RATE, format="WAV", subtype="PCM_16")
     return path
-
-
-def test_configure_output_encoding_skips_streams_without_reconfigure(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    stdout = io.StringIO()
-    stderr = io.StringIO()
-    monkeypatch.setattr(sys, "stdout", stdout)
-    monkeypatch.setattr(sys, "stderr", stderr)
-
-    integrity_cli.configure_output_encoding()
-
-    assert sys.stdout is stdout
-    assert sys.stderr is stderr
 
 
 def test_build_parser_uses_default_extensions() -> None:
