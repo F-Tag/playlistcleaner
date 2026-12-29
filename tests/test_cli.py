@@ -14,10 +14,19 @@ def test_build_parser_accepts_a_playlist() -> None:
     args = cli.build_parser().parse_args(["path/to/playlist.m3u8"])
 
     assert args.playlist == Path("path/to/playlist.m3u8")
+    assert args.dry_run is False
 
 
+def test_build_parser_accepts_dry_run_flag() -> None:
+    args = cli.build_parser().parse_args(["path/to/playlist.m3u8", "--dry-run"])
+
+    assert args.playlist == Path("path/to/playlist.m3u8")
+    assert args.dry_run is True
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
 def test_run_reads_and_processes_the_playlist(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, dry_run: bool
 ) -> None:
     playlist = tmp_path / "list.m3u8"
     output_dir = tmp_path / "out"
@@ -39,8 +48,10 @@ def test_run_reads_and_processes_the_playlist(
         calls["tracks"] = value
         return df
 
-    def fake_save_results(value: pd.DataFrame, path: Path, output_dir: Path) -> Path:
-        calls["saved"] = (value, path, output_dir)
+    def fake_save_results(
+        value: pd.DataFrame, path: Path, output_dir: Path, *, dry_run: bool = False
+    ) -> Path:
+        calls["saved"] = (value, path, output_dir, dry_run)
         return report
 
     monkeypatch.setattr(cli, "read_playlist", fake_read_playlist)
@@ -48,7 +59,7 @@ def test_run_reads_and_processes_the_playlist(
     monkeypatch.setattr(cli, "deduplicate", fake_deduplicate)
     monkeypatch.setattr(cli, "save_results", fake_save_results)
 
-    result = cli.run(playlist, output_dir=output_dir)
+    result = cli.run(playlist, output_dir=output_dir, dry_run=dry_run)
 
     assert result == report
     assert calls == {
@@ -56,7 +67,7 @@ def test_run_reads_and_processes_the_playlist(
         "entries": ["song.mp3"],
         "read_tracks_playlist": playlist,
         "tracks": tracks,
-        "saved": (df, playlist, output_dir),
+        "saved": (df, playlist, output_dir, dry_run),
     }
 
 
@@ -64,13 +75,37 @@ def test_main_runs_the_playlist(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     playlist = tmp_path / "list.m3u8"
-    seen: list[Path] = []
+    seen: list[tuple[Path, bool]] = []
+    configured: list[bool] = []
 
-    monkeypatch.setattr(cli, "run", seen.append)
+    def fake_run(path: Path, *, dry_run: bool = False) -> None:
+        seen.append((path, dry_run))
+
+    monkeypatch.setattr(
+        cli, "configure_output_encoding", lambda: configured.append(True)
+    )
+    monkeypatch.setattr(cli, "run", fake_run)
 
     cli.main([str(playlist)])
 
-    assert seen == [playlist]
+    assert configured == [True]
+    assert seen == [(playlist, False)]
+
+
+def test_main_passes_dry_run_flag(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    playlist = tmp_path / "list.m3u8"
+    seen: list[tuple[Path, bool]] = []
+
+    def fake_run(path: Path, *, dry_run: bool = False) -> None:
+        seen.append((path, dry_run))
+
+    monkeypatch.setattr(cli, "run", fake_run)
+
+    cli.main([str(playlist), "--dry-run"])
+
+    assert seen == [(playlist, True)]
 
 
 def test_main_requires_a_playlist_argument() -> None:
