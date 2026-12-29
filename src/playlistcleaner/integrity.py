@@ -37,6 +37,7 @@ DEFAULT_EXTENSIONS = (
     ".opus",
     ".wav",
 )
+DEFAULT_OUTPUT_DIR = Path("output") / "corrupted"
 
 
 class IntegrityError(ValueError):
@@ -113,6 +114,12 @@ def list_audio_files(
         for path in target_dir.rglob("*")
         if path.is_file() and path.suffix.lower() in allowed
     )
+
+
+def default_output_path(target_dir: Path) -> Path:
+    """出力ファイルを省略したときの出力先を返す。"""
+    folder_name = target_dir.resolve().name or "root"
+    return DEFAULT_OUTPUT_DIR / f"{folder_name}.txt"
 
 
 def _read_flac_streaminfo(path: Path) -> FlacStreamInfo | None:

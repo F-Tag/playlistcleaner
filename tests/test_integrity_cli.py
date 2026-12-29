@@ -61,6 +61,13 @@ def test_build_parser_uses_default_extensions() -> None:
     assert args.extensions == DEFAULT_EXTENSIONS
 
 
+def test_build_parser_allows_omitting_output_file() -> None:
+    args = integrity_cli.build_parser().parse_args(["music"])
+
+    assert args.target_dir == Path("music")
+    assert args.output_file is None
+
+
 def test_build_parser_accepts_custom_extensions() -> None:
     args = integrity_cli.build_parser().parse_args(
         ["music", "corrupted.txt", "--extensions", "FLAC, .mp3,flac"]
@@ -93,6 +100,31 @@ def test_main_writes_corrupted_paths_and_prints_summary(
     assert captured.out == (
         f"破損: {corrupted.resolve()}: FLAC の MD5 が一致しません\n"
         f"検査: 2 件、破損: 1 件、出力: {output}\n"
+    )
+    assert captured.err == ""
+
+
+def test_main_uses_default_output_path_when_omitted(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    music = tmp_path / "music"
+    music.mkdir()
+    corrupted = _write_corrupted_flac(music / "corrupted.flac")
+    expected = Path("output") / "corrupted" / "music.txt"
+
+    exit_code = integrity_cli.main([str(music)])
+
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert (tmp_path / expected).read_text(encoding="utf-8").splitlines() == [
+        str(corrupted.resolve())
+    ]
+    assert captured.out == (
+        f"破損: {corrupted.resolve()}: FLAC の MD5 が一致しません\n"
+        f"検査: 1 件、破損: 1 件、出力: {expected}\n"
     )
     assert captured.err == ""
 

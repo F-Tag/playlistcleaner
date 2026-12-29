@@ -19,6 +19,7 @@ from playlistcleaner.integrity import (
     TargetIsNotDirectoryError,
     check_directory,
     check_file,
+    default_output_path,
     list_audio_files,
     normalize_extensions,
     write_path_list,
@@ -299,6 +300,18 @@ def test_check_file_rejects_malformed_flac_header(
 
 def test_normalize_extensions_normalizes_case_dots_and_duplicates() -> None:
     assert normalize_extensions([" MP3 ", ".flac", "mp3", ""]) == (".mp3", ".flac")
+
+
+def test_default_output_path_uses_target_folder_name(tmp_path: Path) -> None:
+    target = tmp_path / "music"
+
+    assert default_output_path(target) == Path("output") / "corrupted" / "music.txt"
+
+
+def test_default_output_path_falls_back_for_root() -> None:
+    root = Path(Path.cwd().anchor)
+
+    assert default_output_path(root) == Path("output") / "corrupted" / "root.txt"
 
 
 def test_list_audio_files_is_recursive_and_sorted(tmp_path: Path) -> None:

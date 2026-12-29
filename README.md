@@ -52,10 +52,12 @@ uv run playlist-mover path/to/source path/to/destination
 フォルダ内の音楽ファイルを読み取り、破損しているファイルの絶対パスをファイルへ書き出します。音声ファイルの内容は変更しません。
 
 ```sh
+uv run audio-integrity-check path/to/music
 uv run audio-integrity-check path/to/music path/to/corrupted.txt
 ```
 
 - `path/to/music` 配下をサブフォルダまで再帰的に検査します。
+- 出力ファイルは省略できます。省略時は `output/corrupted/<対象フォルダ名>.txt` に書き出します。
 - 対象拡張子は既定で `.aac`, `.aif`, `.aiff`, `.flac`, `.m4a`, `.mp3`, `.oga`, `.ogg`, `.opus`, `.wav` です。`--extensions flac,mp3` のようにカンマ区切りで変更できます（先頭のドットは省略可、大文字・小文字は区別しません）。
 - 検査方法は形式によって次のように変えています。
   - FLAC: 全フレームをデコードし、STREAMINFO の MD5 署名と照合します。MD5 署名が未設定のファイルや、16/24/32 bit 以外のファイルはデコードだけを確認します。

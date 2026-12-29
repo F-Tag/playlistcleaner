@@ -8,6 +8,7 @@ from playlistcleaner.integrity import (
     DEFAULT_EXTENSIONS,
     IntegrityError,
     check_directory,
+    default_output_path,
     normalize_extensions,
     write_path_list,
 )
@@ -44,7 +45,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "output_file",
         type=Path,
-        help="破損したファイルのパス一覧を書き出すファイル",
+        nargs="?",
+        default=None,
+        help=(
+            "破損したファイルのパス一覧を書き出すファイル"
+            "（省略時は output/corrupted/<対象フォルダ名>.txt）"
+        ),
     )
     parser.add_argument(
         "--extensions",
@@ -61,20 +67,23 @@ def build_parser() -> argparse.ArgumentParser:
 
 def run(
     target_dir: Path,
-    output_file: Path,
+    output_file: Path | None = None,
     *,
     extensions: Sequence[str] = DEFAULT_EXTENSIONS,
     show_progress: bool = False,
 ) -> int:
     """音楽ファイルを検査し、破損したファイルのパス一覧を書き出す。"""
     try:
+        destination = (
+            output_file if output_file is not None else default_output_path(target_dir)
+        )
         result = check_directory(
             target_dir,
             extensions=extensions,
             show_progress=show_progress,
         )
         write_path_list(
-            output_file,
+            destination,
             (failure.path for failure in result.corrupted),
         )
     except (IntegrityError, OSError) as error:
@@ -85,7 +94,7 @@ def run(
         sys.stdout.write(f"破損: {failure.path}: {failure.reason}\n")
     sys.stdout.write(
         f"検査: {result.checked} 件、破損: {len(result.corrupted)} 件、"
-        f"出力: {output_file}\n"
+        f"出力: {destination}\n"
     )
     return 0
 
