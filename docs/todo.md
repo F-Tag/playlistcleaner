@@ -1,6 +1,6 @@
 # TODO
 
-最終更新: 2026-12-27
+最終更新: 2026-12-29
 
 作業の区切りごとに状態を更新し、コミットと push を行う。
 
@@ -43,6 +43,7 @@
 
 ## 完了
 
+- [x] 音楽ファイルの破損検査スクリプト（audio-integrity-check）の実装（FLAC の MD5 検証、デコード検証、CLI、テスト、README 更新）
 - [x] M3U8 移動スクリプト（playlist-mover）の実装（共通関数の切り出し、移動処理、CLI、テスト、README 更新、方針書の削除）
 - [x] 重複判定ロジックの仕様決定（`docs/logic-decisions.md`、A-2〜C-6）
 - [x] `docs/logic-decisions.md` を決定事項中心に再構成し推敲する

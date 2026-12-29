@@ -8,15 +8,18 @@ authors = [
 ]
 requires-python = ">=3.11"
 dependencies = [
+    "av>=18.1.1",
     "numpy>=1.26,<3",
     "pandas>=2.0.3,<4",
     "pytaglib>=3.2,<4",
+    "soundfile>=0.14.0",
     "tqdm>=4.66.3,<5",
 ]
 
 [project.scripts]
 playlistcleaner = "playlistcleaner.cli:main"
 playlist-mover = "playlistcleaner.mover_cli:main"
+audio-integrity-check = "playlistcleaner.integrity_cli:main"
 
 [dependency-groups]
 dev = [
@@ -63,7 +66,7 @@ mypy_path = "src"
 files = ["src", "tests"]
 
 [[tool.mypy.overrides]]
-module = ["taglib"]
+module = ["soundfile", "taglib"]
 ignore_missing_imports = true
 
 [tool.ruff]
