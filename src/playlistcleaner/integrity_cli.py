@@ -30,6 +30,19 @@ def parse_extensions(value: str) -> tuple[str, ...]:
     return extensions
 
 
+def parse_jobs(value: str) -> int:
+    """並列数を正の整数として解釈する。"""
+    try:
+        jobs = int(value)
+    except ValueError:
+        message = "並列数は整数で指定してください"
+        raise argparse.ArgumentTypeError(message) from None
+    if jobs < 1:
+        message = "並列数は 1 以上で指定してください"
+        raise argparse.ArgumentTypeError(message)
+    return jobs
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="audio-integrity-check",
@@ -62,6 +75,14 @@ def build_parser() -> argparse.ArgumentParser:
             f"（既定: {','.join(DEFAULT_EXTENSIONS)}）"
         ),
     )
+    parser.add_argument(
+        "-j",
+        "--jobs",
+        type=parse_jobs,
+        default=None,
+        metavar="N",
+        help="並列で検査するワーカー数（省略時は CPU コア数）",
+    )
     return parser
 
 
@@ -70,6 +91,7 @@ def run(
     output_file: Path | None = None,
     *,
     extensions: Sequence[str] = DEFAULT_EXTENSIONS,
+    jobs: int | None = None,
     show_progress: bool = False,
 ) -> int:
     """音楽ファイルを検査し、破損したファイルのパス一覧を書き出す。"""
@@ -80,6 +102,7 @@ def run(
         result = check_directory(
             target_dir,
             extensions=extensions,
+            jobs=jobs,
             show_progress=show_progress,
         )
         write_path_list(
@@ -106,5 +129,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.target_dir,
         args.output_file,
         extensions=args.extensions,
+        jobs=args.jobs,
         show_progress=sys.stderr.isatty(),
     )

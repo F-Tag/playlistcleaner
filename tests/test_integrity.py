@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import os
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,6 +16,7 @@ from numpy.typing import NDArray
 from playlistcleaner import integrity
 from playlistcleaner.integrity import (
     IntegrityFailure,
+    InvalidJobsError,
     TargetDirectoryNotFoundError,
     TargetIsNotDirectoryError,
     check_directory,
@@ -22,6 +24,7 @@ from playlistcleaner.integrity import (
     default_output_path,
     list_audio_files,
     normalize_extensions,
+    resolve_job_count,
     write_path_list,
 )
 
@@ -381,6 +384,56 @@ def test_check_directory_returns_empty_result_for_no_matching_files(
 
     assert result.checked == 0
     assert result.corrupted == ()
+
+
+def test_check_directory_runs_with_multiple_workers(tmp_path: Path) -> None:
+    music = tmp_path / "music"
+    nested = music / "nested"
+    nested.mkdir(parents=True)
+    _write_audio(music / "a.flac", format_name="FLAC", subtype="PCM_16")
+    _write_audio(nested / "b.flac", format_name="FLAC", subtype="PCM_16")
+    source = _write_audio(
+        nested / "source.flac",
+        format_name="FLAC",
+        subtype="PCM_16",
+    )
+    corrupted = _corrupt_md5(source, nested / "corrupted.flac")
+    source.unlink()
+
+    result = check_directory(music, jobs=2)
+
+    assert result.checked == 3
+    assert result.corrupted == (
+        IntegrityFailure(path=corrupted.resolve(), reason="FLAC の MD5 が一致しません"),
+    )
+
+
+def test_check_directory_rejects_invalid_jobs(tmp_path: Path) -> None:
+    music = tmp_path / "music"
+    music.mkdir()
+
+    with pytest.raises(InvalidJobsError, match="並列数は 1 以上"):
+        check_directory(music, jobs=0)
+
+
+def test_resolve_job_count_uses_explicit_value() -> None:
+    assert resolve_job_count(3) == 3
+
+
+def test_resolve_job_count_uses_cpu_count_when_omitted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(os, "cpu_count", lambda: 4)
+
+    assert resolve_job_count(None) == 4
+
+
+def test_resolve_job_count_falls_back_when_cpu_count_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(os, "cpu_count", lambda: None)
+
+    assert resolve_job_count(None) == 1
 
 
 def test_check_directory_rejects_missing_directory(tmp_path: Path) -> None:

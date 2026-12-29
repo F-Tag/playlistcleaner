@@ -69,6 +69,7 @@ uv run audio-integrity-check path/to/music path/to/corrupted.txt
 
 - `path/to/music` 配下をサブフォルダまで再帰的に検査します。
 - 出力ファイルは省略できます。省略時は `output/corrupted/<対象フォルダ名>.txt` に書き出します。
+- 複数のファイルは並列で検査します。ワーカー数は `-j` / `--jobs` で指定でき、省略時は CPU コア数を使います。
 - 対象拡張子は既定で `.aac`, `.aif`, `.aiff`, `.flac`, `.m4a`, `.mp3`, `.oga`, `.ogg`, `.opus`, `.wav` です。`--extensions flac,mp3` のようにカンマ区切りで変更できます（先頭のドットは省略可、大文字・小文字は区別しません）。
 - 検査方法は形式によって次のように変えています。
   - FLAC: 全フレームをデコードし、STREAMINFO の MD5 署名と照合します。MD5 署名が未設定のファイルや、16/24/32 bit 以外のファイルはデコードだけを確認します。

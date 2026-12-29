@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import io
 import sys
 from pathlib import Path
@@ -66,6 +67,22 @@ def test_build_parser_allows_omitting_output_file() -> None:
 
     assert args.target_dir == Path("music")
     assert args.output_file is None
+
+
+def test_build_parser_accepts_jobs() -> None:
+    args = integrity_cli.build_parser().parse_args(["music", "--jobs", "2"])
+
+    assert args.jobs == 2
+
+
+def test_parse_jobs_accepts_positive_integer() -> None:
+    assert integrity_cli.parse_jobs("4") == 4
+
+
+@pytest.mark.parametrize("value", ["abc", "0", "-1"])
+def test_parse_jobs_rejects_invalid_value(value: str) -> None:
+    with pytest.raises(argparse.ArgumentTypeError, match="並列数"):
+        integrity_cli.parse_jobs(value)
 
 
 def test_build_parser_accepts_custom_extensions() -> None:

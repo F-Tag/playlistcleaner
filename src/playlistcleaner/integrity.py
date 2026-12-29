@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable
+import os
+from collections.abc import Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -56,6 +58,13 @@ class TargetIsNotDirectoryError(IntegrityError):
 
     def __init__(self, target_dir: Path) -> None:
         super().__init__(f"対象フォルダではありません: {target_dir}")
+
+
+class InvalidJobsError(IntegrityError):
+    """並列数が 1 未満、または不正。"""
+
+    def __init__(self, jobs: int) -> None:
+        super().__init__(f"並列数は 1 以上で指定してください: {jobs}")
 
 
 @dataclass(frozen=True)
@@ -114,6 +123,15 @@ def list_audio_files(
         for path in target_dir.rglob("*")
         if path.is_file() and path.suffix.lower() in allowed
     )
+
+
+def resolve_job_count(jobs: int | None) -> int:
+    """並列数を返す。None なら CPU コア数を使う。"""
+    if jobs is None:
+        return os.cpu_count() or 1
+    if jobs < 1:
+        raise InvalidJobsError(jobs)
+    return jobs
 
 
 def default_output_path(target_dir: Path) -> Path:
@@ -282,18 +300,34 @@ def check_file(path: Path) -> str | None:
         return f"ファイルを読み込めません: {error}"
 
 
+def _check_files(files: list[Path], workers: int) -> Iterator[tuple[Path, str | None]]:
+    if workers == 1 or len(files) <= 1:
+        for path in files:
+            yield path, check_file(path)
+        return
+    max_workers = min(workers, len(files))
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        yield from zip(files, executor.map(check_file, files), strict=True)
+
+
 def check_directory(
     target_dir: Path,
     *,
     extensions: Iterable[str] = DEFAULT_EXTENSIONS,
+    jobs: int | None = None,
     show_progress: bool = False,
 ) -> IntegrityResult:
     """対象フォルダ以下の音声ファイルを検査する。"""
     validate_target_directory(target_dir)
+    workers = resolve_job_count(jobs)
     files = list_audio_files(target_dir, extensions)
     corrupted: list[IntegrityFailure] = []
-    for path in tqdm(files, desc="check audio integrity", disable=not show_progress):
-        reason = check_file(path)
+    for path, reason in tqdm(
+        _check_files(files, workers),
+        total=len(files),
+        desc="check audio integrity",
+        disable=not show_progress,
+    ):
         if reason is not None:
             corrupted.append(IntegrityFailure(path=path, reason=reason))
     return IntegrityResult(checked=len(files), corrupted=tuple(corrupted))
